@@ -85,7 +85,8 @@ type turnNotification struct {
 		ID     string `json:"id"`
 		Status string `json:"status"`
 		Error  *struct {
-			Message string `json:"message"`
+			Message        string          `json:"message"`
+			CodexErrorInfo json.RawMessage `json:"codexErrorInfo"`
 		} `json:"error"`
 	} `json:"turn"`
 }
@@ -216,6 +217,8 @@ type appServerSession struct {
 const (
 	appServerRequestTimeout      = 120 * time.Second
 	appServerUsageRefreshTimeout = 1500 * time.Millisecond
+	// Longer stderr lines are logged truncated; the rest is discarded.
+	appServerStderrLineLimit = 64 * 1024
 
 	// defaultRequestUserInputTimeout is how long an item/tool/requestUserInput
 	// (AskUserQuestion) waits for the user's answer before declining.
@@ -322,6 +325,7 @@ func (s *appServerSession) connect() error {
 	}
 	args = append(append([]string(nil), s.cliExtraArgs...), args...)
 	cmd := exec.CommandContext(s.ctx, bin, args...)
+	prepareAppServerCmd(cmd)
 	cmd.Dir = s.workDir
 	env := append([]string(nil), s.extraEnv...)
 	if s.codexHome != "" {
@@ -397,6 +401,10 @@ func (s *appServerSession) ensureThread(resumeID string) error {
 	if resumeID != "" && resumeID != core.ContinueSession {
 		params := s.threadRequestParams()
 		params["threadId"] = resumeID
+		// cc-connect only needs the thread metadata; without this Codex
+		// hydrates every past turn into the response, which grows with the
+		// thread and can reach tens of MB on one JSON-RPC line.
+		params["excludeTurns"] = true
 
 		var resp threadResumeResponse
 		if err := s.request("thread/resume", params, &resp); err != nil {
@@ -1255,18 +1263,26 @@ func (s *appServerSession) readLoop(r io.Reader) {
 
 func (s *appServerSession) stderrLoop(r io.Reader) {
 	defer s.wg.Done()
-	scanner := bufio.NewScanner(r)
-	buf := make([]byte, 0, 64*1024)
-	scanner.Buffer(buf, 1024*1024)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
+	reader := bufio.NewReaderSize(r, appServerStderrLineLimit)
+	for {
+		chunk, err := reader.ReadSlice('\n')
+		line := strings.TrimSpace(string(chunk))
+		if errors.Is(err, bufio.ErrBufferFull) {
+			// Keep draining past an over-long line: once nobody reads the
+			// pipe, Codex blocks on its next stderr write and the session hangs.
+			for errors.Is(err, bufio.ErrBufferFull) {
+				_, err = reader.ReadSlice('\n')
+			}
+			slog.Debug("codex app-server stderr (truncated)", "line", line)
+		} else if line != "" {
+			slog.Debug("codex app-server stderr", "line", line)
 		}
-		slog.Debug("codex app-server stderr", "line", line)
-	}
-	if err := scanner.Err(); err != nil && s.ctx.Err() == nil {
-		slog.Debug("codex app-server stderr read failed", "error", err)
+		if err != nil {
+			if !errors.Is(err, io.EOF) && s.ctx.Err() == nil {
+				slog.Debug("codex app-server stderr read failed", "error", err)
+			}
+			return
+		}
 	}
 }
 
@@ -1367,6 +1383,16 @@ func (s *appServerSession) handleNotification(method string, paramsRaw json.RawM
 				}
 				if errMsg == "" {
 					errMsg = "turn failed (no details)"
+				}
+				// TurnError.codexErrorInfo is the app-server v2 typed error;
+				// usageLimitExceeded is a unit variant, so it decodes as a string.
+				if notif.Turn.Error != nil {
+					var code string
+					_ = json.Unmarshal(notif.Turn.Error.CodexErrorInfo, &code)
+					if code == "usageLimitExceeded" {
+						s.failTurn(quotaError{})
+						break
+					}
 				}
 				s.failTurn(fmt.Errorf("%s", errMsg))
 			} else {
@@ -1864,11 +1890,21 @@ func (s *appServerSession) emit(event core.Event) {
 	slog.Warn("codex appserver: event channel full, dropping event", "type", event.Type)
 }
 
+// A structured, terminal quota refusal; raw provider messages are not retained.
+type quotaError struct{}
+
+func (quotaError) Error() string { return "quota exhausted" }
+
 func (s *appServerSession) emitError(err error) {
 	if err == nil {
 		return
 	}
-	s.emit(core.Event{Type: core.EventError, Error: err})
+	event := core.Event{Type: core.EventError, Error: err}
+	var quota quotaError
+	if errors.As(err, &quota) {
+		event.Metadata = map[string]any{"quota_exhausted": true}
+	}
+	s.emit(event)
 }
 
 func (s *appServerSession) rejectPending(err error) {

@@ -185,7 +185,7 @@ func (e *Engine) matchesMessageTrigger(rule MessageTriggerRule, p Platform, msg 
 		return false
 	}
 	if rule.PSFollowUp {
-		if _, ok := SplitPSFollowUp(msg.Trigger.Body); !ok || e.disabledCommandsForUser(msg.UserID)["ps"] {
+		if _, ok := SplitPSFollowUp(msg.Trigger.Body); !ok || e.disabledCmdsFor(msg.UserID)["ps"] {
 			return false
 		}
 	} else if strings.HasPrefix(strings.TrimSpace(msg.Trigger.Body), "/") {

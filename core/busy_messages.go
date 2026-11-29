@@ -12,19 +12,6 @@ func (e *Engine) SetBusyMessageMode(mode string) {
 	e.queueBusyMessages.Store(mode == "queue")
 }
 
-func (e *Engine) disabledCommandsForUser(userID string) map[string]bool {
-	e.userRolesMu.RLock()
-	disabled := e.disabledCmds
-	roles := e.userRoles
-	e.userRolesMu.RUnlock()
-	if roles != nil {
-		if role := roles.ResolveRole(userID); role != nil {
-			return role.DisabledCmds
-		}
-	}
-	return disabled
-}
-
 // SplitPSFollowUp recognizes /ps or /btw at an edge of a nonempty message.
 func SplitPSFollowUp(text string) (string, bool) {
 	text = strings.TrimSpace(text)
@@ -54,7 +41,7 @@ func isPSMarker(word string) bool {
 }
 
 func (e *Engine) maybeSteerBusyMessage(p Platform, msg *Message, key string, session *Session, sessions *SessionManager) bool {
-	if msg.ModeOverride != "" || e.disabledCommandsForUser(msg.UserID)["ps"] {
+	if msg.ModeOverride != "" || e.disabledCmdsFor(msg.UserID)["ps"] {
 		return false
 	}
 	e.interactiveMu.Lock()
