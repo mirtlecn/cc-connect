@@ -22,18 +22,21 @@ import (
 // hang: the request is accepted and never answered, which is what a half-dead
 // keep-alive connection looks like from the client side.
 type lookupServer struct {
-	srv       *httptest.Server
-	chatCalls atomic.Int32
-	userCalls atomic.Int32
+	srv         *httptest.Server
+	chatCalls   atomic.Int32
+	userCalls   atomic.Int32
+	memberCalls atomic.Int32
 }
 
 type lookupBehavior int
 
 const (
-	lookupNoName lookupBehavior = iota // success, no name (what Feishu returns for p2p chats)
-	lookupNamed                        // success with a name
-	lookupError                        // business error, e.g. missing scope
-	lookupHang                         // never answers
+	lookupNoName      lookupBehavior = iota // success, no name (what Feishu returns for p2p chats)
+	lookupNamed                             // success with a name
+	lookupError                             // business error, e.g. missing scope
+	lookupHang                              // never answers
+	lookupNickname                          // only the alias is usable
+	lookupEnglishName                       // only the English name is usable
 )
 
 func newLookupServer(t *testing.T, chat, user lookupBehavior) *lookupServer {
@@ -51,6 +54,16 @@ func newLookupServer(t *testing.T, chat, user lookupBehavior) *lookupServer {
 		switch {
 		case r.URL.Path == "/open-apis/auth/v3/tenant_access_token/internal":
 			writeJSON(t, w, map[string]any{"code": 0, "msg": "success", "expire": 7200, "tenant_access_token": "t-token"})
+		case strings.HasPrefix(r.URL.Path, "/open-apis/im/v1/chats/") && strings.HasSuffix(r.URL.Path, "/members"):
+			ls.memberCalls.Add(1)
+			if r.URL.Query().Get("member_id_type") != "open_id" {
+				t.Errorf("member_id_type = %q, want open_id", r.URL.Query().Get("member_id_type"))
+			}
+			if r.URL.Path == "/open-apis/im/v1/chats/oc_missing_scope/members" {
+				writeJSON(t, w, map[string]any{"code": 99991672, "msg": "Access denied"})
+				return
+			}
+			writeJSON(t, w, page(false, "", [2]string{"同名成员", "ou_other"}, [2]string{"同名成员", "ou_alice"}))
 		case strings.HasPrefix(r.URL.Path, "/open-apis/im/v1/chats/"):
 			ls.chatCalls.Add(1)
 			switch chat {
@@ -71,7 +84,18 @@ func newLookupServer(t *testing.T, chat, user lookupBehavior) *lookupServer {
 			case lookupError:
 				writeJSON(t, w, map[string]any{"code": 99991672, "msg": "Access denied"})
 			default:
-				writeJSON(t, w, map[string]any{"code": 0, "msg": "success", "data": map[string]any{"user": map[string]any{"name": "Alice"}}})
+				var profile map[string]any
+				switch user {
+				case lookupNamed:
+					profile = map[string]any{"name": " Alice ", "nickname": "Ali", "en_name": "Alice Zhou"}
+				case lookupNickname:
+					profile = map[string]any{"name": " ", "nickname": " 阿丽 ", "en_name": "Alice Zhou"}
+				case lookupEnglishName:
+					profile = map[string]any{"nickname": "", "en_name": "Alice Zhou"}
+				default:
+					profile = map[string]any{"open_id": "ou_alice"}
+				}
+				writeJSON(t, w, map[string]any{"code": 0, "msg": "success", "data": map[string]any{"user": profile}})
 			}
 		default:
 			// Reactions, replies, etc. are irrelevant here; answer success so
@@ -129,6 +153,71 @@ func p2pTextEvent(messageID, chatID, userID, text string) *larkim.P2MessageRecei
 				CreateTime:  &createTime,
 			},
 		},
+	}
+}
+
+func TestOnMessage_SenderName(t *testing.T) {
+	cases := []struct {
+		name        string
+		user        lookupBehavior
+		chatType    string
+		userID      string
+		wantName    string
+		memberCalls int32
+	}{
+		{"prefer contact name", lookupNamed, "group", "ou_alice", "Alice", 0},
+		{"use contact nickname", lookupNickname, "p2p", "ou_alice", "阿丽", 0},
+		{"use English name", lookupEnglishName, "p2p", "ou_alice", "Alice Zhou", 0},
+		{"use group member name after contact denied", lookupError, "group", "ou_alice", "同名成员", 1},
+		{"use group member name when contact is missing fields", lookupNoName, "group", "ou_alice", "同名成员", 1},
+		{"skip a different member's name", lookupError, "group", "ou_unknown", "ou_unknown", 1},
+		{"skip member lookup for p2p", lookupNoName, "p2p", "ou_alice", "ou_alice", 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ls := newLookupServer(t, lookupNamed, tc.user)
+			got := make(chan *core.Message, 1)
+			p := ls.platform(func(_ core.Platform, msg *core.Message) { got <- msg })
+			p.groupReplyAll = true
+			event := p2pTextEvent("om_sender", "oc_sender", tc.userID, "hello")
+			event.Event.Message.ChatType = &tc.chatType
+			if err := p.onMessage(context.Background(), event); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case msg := <-got:
+				if msg.UserID != tc.userID || msg.UserName != tc.wantName {
+					t.Errorf("UserID/UserName = %q/%q, want %q/%q", msg.UserID, msg.UserName, tc.userID, tc.wantName)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("message did not reach the engine")
+			}
+			if calls := ls.memberCalls.Load(); calls != tc.memberCalls {
+				t.Errorf("group member calls = %d, want %d", calls, tc.memberCalls)
+			}
+		})
+	}
+}
+
+func TestResolveUserNameInChat_BacksOffAfterMissingMemberScope(t *testing.T) {
+	ls := newLookupServer(t, lookupNamed, lookupError)
+	p := ls.platform(nil)
+	if name := p.resolveUserNameInChat("ou_alice", "oc_missing_scope"); name != "ou_alice" {
+		t.Fatalf("name without member scope = %q, want ID", name)
+	}
+	if name := p.resolveUserNameInChat("ou_alice", "oc_sender"); name != "ou_alice" {
+		t.Fatalf("name while backing off = %q, want ID", name)
+	}
+	if calls := ls.memberCalls.Load(); calls != 1 {
+		t.Fatalf("member lookups while backing off = %d, want 1", calls)
+	}
+
+	p.chatMemberScopeRetryAt.Store(time.Now().Add(-time.Second).UnixNano())
+	if name := p.resolveUserNameInChat("ou_alice", "oc_sender"); name != "同名成员" {
+		t.Fatalf("name after backoff expired = %q, want group member name", name)
+	}
+	if calls := ls.memberCalls.Load(); calls != 2 {
+		t.Fatalf("member lookups after backoff expired = %d, want 2", calls)
 	}
 }
 

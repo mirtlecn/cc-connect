@@ -257,6 +257,15 @@ func TestFeishuMessageTriggerReply_NativeMentionAndOriginalThread(t *testing.T) 
 }
 
 func TestFeishuMessageTriggerConfirmation_QuoteAndCallback(t *testing.T) {
+	type confirmationCard struct {
+		Config struct {
+			UpdateMulti bool `json:"update_multi"`
+		} `json:"config"`
+		Elements []struct {
+			Tag     string `json:"tag"`
+			Content string `json:"content"`
+		} `json:"elements"`
+	}
 	p := receiptTestPlatform(t, map[string]any{"thread_isolation": true, "no_reply_to_trigger": true}, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/open-apis/im/v1/messages/om_source/reply" {
 			t.Errorf("confirmation destination = %s %s", r.Method, r.URL.Path)
@@ -274,13 +283,12 @@ func TestFeishuMessageTriggerConfirmation_QuoteAndCallback(t *testing.T) {
 			!strings.Contains(req.Content, `"trigger_route":"`) {
 			t.Errorf("confirmation request = %+v", req)
 		}
-		var card struct {
-			Elements []struct {
-				Content string `json:"content"`
-			} `json:"elements"`
-		}
+		var card confirmationCard
 		if err := json.Unmarshal([]byte(req.Content), &card); err != nil {
 			t.Error(err)
+		}
+		if !card.Config.UpdateMulti {
+			t.Error("confirmation card must be shared")
 		}
 		want := "Run this task? &lt;at id=all&gt;&lt;/at&gt;\n\ncc <at id=ou_admin></at> <at id=ou_admin2></at>"
 		if len(card.Elements) != 2 || card.Elements[0].Content != want {
@@ -332,8 +340,18 @@ func TestFeishuMessageTriggerConfirmation_QuoteAndCallback(t *testing.T) {
 		t.Fatalf("admin callback = %+v, %v", admin, err)
 	}
 	body, err := json.Marshal(admin.Card.Data)
-	if err != nil || strings.Contains(string(body), `"tag":"button"`) || strings.Contains(string(body), "ou_admin") {
-		t.Fatalf("resolved card still has buttons or mentions: %s, %v", body, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var card confirmationCard
+	if err := json.Unmarshal(body, &card); err != nil {
+		t.Fatal(err)
+	}
+	if !card.Config.UpdateMulti {
+		t.Error("resolved confirmation card must be shared")
+	}
+	if len(card.Elements) != 1 || card.Elements[0].Tag != "markdown" || card.Elements[0].Content != "Declined" {
+		t.Fatalf("resolved card must contain only the decision: %s", body)
 	}
 	wrongChat := event("ou_admin", "trigger-confirm:nonce:y")
 	wrongChat.Event.Context.OpenChatID = "oc_other"

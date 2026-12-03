@@ -172,7 +172,8 @@ app_secret = "QhkMpxxxxxxxxxxxxxxxxxxxx"
 
 | 权限名称 | 权限标识 | 用途 |
 |---------|---------|------|
-| 获取与更新用户基本信息 | `contact:user.base:readonly` | 获取用户信息 |
+| 获取通讯录基本信息 | `contact:contact.base:readonly` | 查询应用可见的通讯录成员 |
+| 获取用户基本信息 | `contact:user.base:readonly` | 读取姓名等个人资料字段 |
 | 获取群组中用户@机器人消息 | `im:message.group_at_msg:readonly` | 接收群消息 |
 | 获取群组中所有消息（敏感权限） | `im:message.group_msg` | 读取群消息内容 |
 | 读取单聊消息 | `im:message.p2p_msg:readonly` | 读取私聊内容 |
@@ -181,6 +182,8 @@ app_secret = "QhkMpxxxxxxxxxxxxxxxxxxxx"
 ### 4.3 发布权限申请
 
 配置完权限后，点击「申请发布」使权限生效。
+
+消息头中的 `sender_name` 优先使用飞书通讯录返回的姓名，其次取别名或英文名。请确认应用的通讯录数据权限覆盖发送者，并已开通、发布用于读取姓名字段的 `contact:user.base:readonly`。群聊消息在通讯录没有返回名称时，可以依靠机器人已加入的群的成员列表补充名称，需 `im:chat.members:read` 或等效权限。飞书未提供名称时，消息头保留 `sender_id`。
 
 如果启用了 `group_reply_all`、`group_reply_all_chats`、`group_chat_history_share` 或 `solo_chat_reply_all`，必须为应用申请并发布 `im:message.group_msg`，否则飞书只会向机器人推送被 @ 的群消息，免 @ 回复及未提及消息的共享上下文无法生效。本地配置不会自动授予权限或补齐飞书未推送的事件。群上下文共享不会回溯 cc-connect 启动前的历史，也不会持久化待处理消息。`solo_chat_reply_all` 还需要 `im:chat:readonly` 来读取群成员数。
 
@@ -412,9 +415,9 @@ AI 输出中包含 `@某人` 时，发送到飞书前会自动匹配并替换。
 ### 注意事项
 
 - 名字匹配为精确匹配（`@张三` 只匹配显示名恰好是「张三」的成员）
-- 同名成员取第一个匹配到的
+- 自动匹配群成员时，跳过同名成员
 - 被 at 的人必须是当前群的成员
-- 未开启 `resolve_mentions` 时不会触发任何成员查询
+- 开启 `resolve_mentions` 后，机器人发送的 `@名称` 才会参与名称匹配
 
 ---
 

@@ -81,8 +81,8 @@ func TestFetchChatMembers_LastPageEmptyTokenStops(t *testing.T) {
 	if c := calls.Load(); c != 1 {
 		t.Fatalf("members API called %d times, want 1", c)
 	}
-	if got["Alice"] != "ou_a" || got["Bob"] != "ou_b" || len(got) != 2 {
-		t.Fatalf("members = %v", got)
+	if got.members["Alice"] != "ou_a" || got.members["Bob"] != "ou_b" || len(got.members) != 2 {
+		t.Fatalf("members = %v", got.members)
 	}
 }
 
@@ -99,8 +99,11 @@ func TestFetchChatMembers_FollowsHasMore(t *testing.T) {
 	if c := calls.Load(); c != 2 {
 		t.Fatalf("members API called %d times, want 2", c)
 	}
-	if got["Alice"] != "ou_a" || got["Bob"] != "ou_b" || len(got) != 2 {
-		t.Fatalf("members = %v", got)
+	if got.members["Alice"] != "ou_a" || got.members["Bob"] != "ou_b" || len(got.members) != 2 {
+		t.Fatalf("members = %v", got.members)
+	}
+	if got.namesByID["ou_a"] != "Alice" || got.namesByID["ou_b"] != "Bob" || len(got.namesByID) != 2 {
+		t.Fatalf("names by ID = %v", got.namesByID)
 	}
 }
 
@@ -109,8 +112,8 @@ func TestGetChatMembers_ErrorIsNotCached(t *testing.T) {
 		{"code": 99991672, "msg": "Access denied"},
 	})
 	p := membersPlatform(srv)
-	if m := p.getChatMembers(context.Background(), "oc_chat"); len(m) != 0 {
-		t.Fatalf("members = %v, want empty on error", m)
+	if m := p.getChatMembers(context.Background(), "oc_chat"); m != nil {
+		t.Fatalf("members = %v, want nil on error", m)
 	}
 	p.getChatMembers(context.Background(), "oc_chat")
 	if c := calls.Load(); c != 2 {

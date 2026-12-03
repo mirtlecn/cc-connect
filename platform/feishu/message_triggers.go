@@ -308,7 +308,11 @@ func (p *Platform) SendMessageTriggerConfirmation(ctx context.Context, rctx any,
 	yes.Extra = map[string]string{triggerConfirmationRouteKey: route}
 	no.Extra = yes.Extra
 	card := core.NewCard().Markdown(html.EscapeString(prompt)+"\n\ncc "+mentions).Buttons(yes, no).Build()
-	return p.replyMessage(ctx, rc, larkim.MsgTypeInteractive, renderCard(card, ""))
+	body, err := json.Marshal(renderCardMapWithSharedUpdates(card, "", true))
+	if err != nil {
+		return fmt.Errorf("%s: encode trigger confirmation card: %w", p.tag(), err)
+	}
+	return p.replyMessage(ctx, rc, larkim.MsgTypeInteractive, string(body))
 }
 
 func (p *Platform) onTriggerConfirmation(data, route, chatID, userID string) *callback.CardActionTriggerResponse {
@@ -330,7 +334,7 @@ func (p *Platform) onTriggerConfirmation(data, route, chatID, userID string) *ca
 	if resolved {
 		response.Card = &callback.Card{
 			Type: "raw",
-			Data: renderCardMap(core.NewCard().Markdown(feedback).Build(), ""),
+			Data: renderCardMapWithSharedUpdates(core.NewCard().Markdown(feedback).Build(), "", true),
 		}
 	}
 	return response

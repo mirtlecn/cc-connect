@@ -205,6 +205,7 @@ type Platform struct {
 	userNameCache          sync.Map                                                   // open_id -> display name
 	chatNameCache          sync.Map                                                   // chat_id -> chat name
 	chatMemberCache        sync.Map                                                   // chatID -> *chatMemberEntry
+	chatMemberScopeRetryAt atomic.Int64                                               // Unix nanos, for sender lookups after a missing-scope response
 	soloChatCache          sync.Map                                                   // chatID -> soloChatEntry
 	soloChatInFlight       sync.Map                                                   // chatID -> struct{}; concurrent lookups fail closed
 	soloChatFetch          func(context.Context, string) (*larkim.GetChatResp, error) // optional test seam
@@ -2424,7 +2425,7 @@ func (p *Platform) onMessage(ctx context.Context, event *larkim.P2MessageReceive
 	// blocked by IO-heavy operations (image/audio download, handler HTTP calls).
 	// The dedup and old-message checks above remain synchronous to guarantee
 	// correctness before spawning the goroutine.
-	go p.dispatchMessageWithHistory(ctx, msgType, content, mentions, messageID, sessionKey, userID, chatID, rctx, parentID, createTimeMs, groupHistoryCtx, staged, trigger)
+	go p.dispatchMessageWithHistory(ctx, msgType, content, mentions, messageID, sessionKey, userID, chatID, chatType, rctx, parentID, createTimeMs, groupHistoryCtx, staged, trigger)
 
 	return nil
 }
@@ -2446,20 +2447,21 @@ func (p *Platform) replyUnauthorizedAccess(ctx context.Context, rctx replyContex
 // handler invocation. It runs in its own goroutine so that onMessage returns
 // quickly and does not block the SDK event loop.
 func (p *Platform) dispatchMessage(ctx context.Context, msgType, content string, mentions []*larkim.MentionEvent, messageID, sessionKey, userID, chatID string, rctx replyContext, parentID string, createTimeMs int64) {
-	p.dispatchMessageWithHistory(ctx, msgType, content, mentions, messageID, sessionKey, userID, chatID, rctx, parentID, createTimeMs, groupHistoryContext{}, nil, nil)
+	p.dispatchMessageWithHistory(ctx, msgType, content, mentions, messageID, sessionKey, userID, chatID, "", rctx, parentID, createTimeMs, groupHistoryContext{}, nil, nil)
 }
 
-func (p *Platform) dispatchMessageWithHistory(ctx context.Context, msgType, content string, mentions []*larkim.MentionEvent, messageID, sessionKey, userID, chatID string, rctx replyContext, parentID string, createTimeMs int64, groupHistoryCtx groupHistoryContext, staged []stagedAttachment, trigger *core.MessageTriggerEvent) {
+func (p *Platform) dispatchMessageWithHistory(ctx context.Context, msgType, content string, mentions []*larkim.MentionEvent, messageID, sessionKey, userID, chatID, chatType string, rctx replyContext, parentID string, createTimeMs int64, groupHistoryCtx groupHistoryContext, staged []stagedAttachment, trigger *core.MessageTriggerEvent) {
 	if p.isMessageRecalled(messageID) {
 		slog.Debug(p.tag()+": recalled message ignored in async dispatch", "message_id", messageID)
 		return
 	}
 
 	// Resolve user and chat names asynchronously so SDK dispatcher is not blocked.
-	userName := ""
-	if userID != "" {
-		userName = p.resolveUserName(userID)
+	groupChatID := ""
+	if chatType == "group" {
+		groupChatID = chatID
 	}
+	userName := p.resolveUserNameInChat(userID, groupChatID)
 	chatName := p.resolveChatName(chatID)
 
 	// If this message is a reply to another message, fetch the quoted content
@@ -2873,8 +2875,13 @@ func (p *Platform) dispatchMessageWithHistory(ctx context.Context, msgType, cont
 // it a request on a dead keep-alive connection blocks the message forever.
 var nameLookupTimeout = 5 * time.Second
 
-// resolveUserName fetches a user's display name via the Contact API, with caching.
 func (p *Platform) resolveUserName(openID string) string {
+	return p.resolveUserNameInChat(openID, "")
+}
+
+// resolveUserNameInChat uses the directory and then the source group's member
+// list when available. A name from a member list stays in the per-chat cache.
+func (p *Platform) resolveUserNameInChat(openID, groupChatID string) string {
 	if !isValidFeishuLookupID(openID) {
 		return openID
 	}
@@ -2888,17 +2895,30 @@ func (p *Platform) resolveUserName(openID string) string {
 			UserId(openID).
 			UserIdType("open_id").
 			Build())
-	if err != nil {
+	switch {
+	case err != nil:
 		slog.Warn(p.tag()+": resolve user name failed", "open_id", openID, "error", err)
-		return openID
-	}
-	if !resp.Success() || resp.Data == nil || resp.Data.User == nil || resp.Data.User.Name == nil {
+	case !resp.Success() || resp.Data == nil || resp.Data.User == nil:
 		slog.Debug(p.tag()+": resolve user name: no data", "open_id", openID, "code", resp.Code)
-		return openID
+	default:
+		user := resp.Data.User
+		for _, field := range []*string{user.Name, user.Nickname, user.EnName} {
+			if name := strings.TrimSpace(stringValue(field)); name != "" && name != openID {
+				p.userNameCache.Store(openID, name)
+				return name
+			}
+		}
+		slog.Debug(p.tag()+": resolve user name: no name fields", "open_id", openID)
 	}
-	name := *resp.Data.User.Name
-	p.userNameCache.Store(openID, name)
-	return name
+
+	if groupChatID != "" && time.Now().UnixNano() >= p.chatMemberScopeRetryAt.Load() {
+		if entry := p.getChatMembers(ctx, groupChatID); entry != nil {
+			if name, ok := entry.namesByID[openID]; ok {
+				return name
+			}
+		}
+	}
+	return openID
 }
 
 func userIDFromEvent(id *larkim.UserId) string {
@@ -3059,19 +3079,26 @@ func (p *Platform) fetchSoloChatInfo(ctx context.Context, chatID string) (*larki
 
 // --- Mention resolution ---
 
-const chatMemberCacheTTL = 1 * time.Hour
+const (
+	chatMemberCacheTTL     = time.Hour
+	chatMemberScopeBackoff = time.Minute
+	feishuMissingScopeCode = 99991672
+)
 
 type chatMemberEntry struct {
 	members   map[string]string // displayName -> openID
+	namesByID map[string]string // openID -> displayName, including users with identical names
 	fetchedAt time.Time
 }
 
-// fetchChatMembers retrieves all members of a chat and returns a name->openID map.
-func (p *Platform) fetchChatMembers(ctx context.Context, chatID string) (map[string]string, error) {
+func (p *Platform) fetchChatMembers(ctx context.Context, chatID string) (*chatMemberEntry, error) {
 	if p.client == nil {
 		return nil, fmt.Errorf("%s: client not initialized", p.tag())
 	}
-	members := make(map[string]string)
+	entry := &chatMemberEntry{
+		members:   make(map[string]string),
+		namesByID: make(map[string]string),
+	}
 	req := larkim.NewGetChatMembersReqBuilder().
 		ChatId(chatID).
 		MemberIdType("open_id").
@@ -3101,6 +3128,9 @@ func (p *Platform) fetchChatMembers(ctx context.Context, chatID string) (map[str
 			return nil, fmt.Errorf("%s: list chat members: %w", p.tag(), err)
 		}
 		if !resp.Success() {
+			if resp.Code == feishuMissingScopeCode {
+				p.chatMemberScopeRetryAt.Store(time.Now().Add(chatMemberScopeBackoff).UnixNano())
+			}
 			return nil, fmt.Errorf("%s: list chat members code=%d msg=%s", p.tag(), resp.Code, resp.Msg)
 		}
 		if resp.Data == nil {
@@ -3110,11 +3140,14 @@ func (p *Platform) fetchChatMembers(ctx context.Context, chatID string) (map[str
 			if member == nil || member.Name == nil || member.MemberId == nil {
 				continue
 			}
-			name := *member.Name
-			if _, exists := members[name]; !exists {
-				members[name] = *member.MemberId
+			name, openID := *member.Name, *member.MemberId
+			if _, exists := entry.members[name]; !exists {
+				entry.members[name] = openID
 			} else {
-				members[name] = ""
+				entry.members[name] = ""
+			}
+			if displayName := strings.TrimSpace(name); openID != "" && displayName != "" && displayName != openID {
+				entry.namesByID[openID] = displayName
 			}
 		}
 		if resp.Data.HasMore == nil || !*resp.Data.HasMore || resp.Data.PageToken == nil || *resp.Data.PageToken == "" {
@@ -3122,24 +3155,25 @@ func (p *Platform) fetchChatMembers(ctx context.Context, chatID string) (map[str
 		}
 		pageToken = *resp.Data.PageToken
 	}
-	return members, nil
+	entry.fetchedAt = time.Now()
+	return entry, nil
 }
 
-// getChatMembers returns the cached name->openID map for a chat, fetching if needed.
-func (p *Platform) getChatMembers(ctx context.Context, chatID string) map[string]string {
+// getChatMembers returns the cached member indexes for a chat, fetching if needed.
+func (p *Platform) getChatMembers(ctx context.Context, chatID string) *chatMemberEntry {
 	if v, ok := p.chatMemberCache.Load(chatID); ok {
 		entry := v.(*chatMemberEntry)
 		if time.Since(entry.fetchedAt) < chatMemberCacheTTL {
-			return entry.members
+			return entry
 		}
 	}
-	members, err := p.fetchChatMembers(ctx, chatID)
+	entry, err := p.fetchChatMembers(ctx, chatID)
 	if err != nil {
 		slog.Debug(p.tag()+": fetch chat members failed", "chat_id", chatID, "error", err)
 		return nil
 	}
-	p.chatMemberCache.Store(chatID, &chatMemberEntry{members: members, fetchedAt: time.Now()})
-	return members
+	p.chatMemberCache.Store(chatID, entry)
+	return entry
 }
 
 // resolveMentionsInContent replaces @name with Feishu at tags in raw content
@@ -3156,10 +3190,11 @@ func (p *Platform) resolveMentionsInContent(ctx context.Context, chatID, content
 	// Layer 2: mentionMap entries (explicit config, higher priority).
 	merged := make(map[string]string)
 
-	members := p.getChatMembers(ctx, chatID)
-	for name, openID := range members {
-		if openID != "" {
-			merged[name] = openID
+	if entry := p.getChatMembers(ctx, chatID); entry != nil {
+		for name, openID := range entry.members {
+			if openID != "" {
+				merged[name] = openID
+			}
 		}
 	}
 

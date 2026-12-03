@@ -89,11 +89,16 @@ func (p *interactivePlatform) RefreshCard(ctx context.Context, sessionKey string
 // using the v1 format. Used both for message API (via renderCard) and
 // callback responses (CardActionTriggerResponse).
 func renderCardMap(card *core.Card, sessionKey string) map[string]any {
-	result := map[string]any{
-		"config": map[string]any{
-			"wide_screen_mode": true,
-		},
+	return renderCardMapWithSharedUpdates(card, sessionKey, false)
+}
+
+func renderCardMapWithSharedUpdates(card *core.Card, sessionKey string, shared bool) map[string]any {
+	config := map[string]any{"wide_screen_mode": true}
+	if shared {
+		// JSON 1.0 callback updates otherwise only reach the clicker.
+		config["update_multi"] = true
 	}
+	result := map[string]any{"config": config}
 	if card == nil {
 		return result
 	}

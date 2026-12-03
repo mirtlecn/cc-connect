@@ -18179,9 +18179,8 @@ func (e *Engine) cmdBindSetup(p Platform, msg *Message) {
 }
 
 // buildSenderPrompt prepends a sender identity header to content when
-// injectSender is enabled and userID is non-empty. When userName is available
-// it is included as sender_name so the agent can identify who sent the message
-// by display name (useful in shared channel sessions with multiple users).
+// injectSender is enabled and userID is non-empty. Some platforms fall back
+// to userID for an unknown name; only a distinct name adds sender_name.
 func (e *Engine) buildSenderPrompt(content, userID, userName, platform, sessionKey, channelKey string) string {
 	if !e.injectSender || userID == "" {
 		return content
@@ -18190,7 +18189,7 @@ func (e *Engine) buildSenderPrompt(content, userID, userName, platform, sessionK
 	if chatID == "" {
 		chatID = extractChannelID(sessionKey)
 	}
-	if userName != "" {
+	if userName != "" && userName != userID {
 		safeName := strings.NewReplacer(`"`, `'`, "\n", " ", "\r", "").Replace(userName)
 		return fmt.Sprintf("[cc-connect sender_id=%s sender_name=\"%s\" platform=%s chat_id=%s]\n%s", userID, safeName, platform, chatID, content)
 	}

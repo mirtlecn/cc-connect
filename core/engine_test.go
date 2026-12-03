@@ -12201,6 +12201,16 @@ func TestBuildSenderPrompt_EmptyUserName(t *testing.T) {
 	}
 }
 
+func TestBuildSenderPrompt_UserNameMatchesID(t *testing.T) {
+	e := newTestEngine()
+	e.SetInjectSender(true)
+	result := e.buildSenderPrompt("hello", "ou_user", "ou_user", "feishu", "feishu:oc_chat:ou_user", "")
+	expected := "[cc-connect sender_id=ou_user platform=feishu chat_id=oc_chat]\nhello"
+	if result != expected {
+		t.Fatalf("got %q, want %q", result, expected)
+	}
+}
+
 func TestBuildSenderPrompt_NameWithSpaces(t *testing.T) {
 	e := newTestEngine()
 	e.SetInjectSender(true)
