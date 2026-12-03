@@ -559,23 +559,24 @@ const (
 
 	MsgCommandTimeout MsgKey = "command_timeout"
 
-	MsgBannedWordBlocked         MsgKey = "banned_word_blocked"
-	MsgCommandDisabled           MsgKey = "command_disabled"
-	MsgAdminRequired             MsgKey = "admin_required"
-	MsgCardActorRequired         MsgKey = "card_actor_required"
-	MsgMessageTriggerConfirm     MsgKey = "message_trigger_confirm"
-	MsgMessageTriggerReason      MsgKey = "message_trigger_reason"
-	MsgMessageTriggerYes         MsgKey = "message_trigger_yes"
-	MsgMessageTriggerNo          MsgKey = "message_trigger_no"
-	MsgMessageTriggerAdminOnly   MsgKey = "message_trigger_admin_only"
-	MsgMessageTriggerUnavailable MsgKey = "message_trigger_unavailable"
-	MsgMessageTriggerApproved    MsgKey = "message_trigger_approved"
-	MsgMessageTriggerRejected    MsgKey = "message_trigger_rejected"
-	MsgRateLimited               MsgKey = "rate_limited"
-	MsgPsSent                    MsgKey = "ps_sent"
-	MsgPsSendFailed              MsgKey = "ps_send_failed"
-	MsgPsEmpty                   MsgKey = "ps_empty"
-	MsgPsNoSession               MsgKey = "ps_no_session"
+	MsgBannedWordBlocked            MsgKey = "banned_word_blocked"
+	MsgCommandDisabled              MsgKey = "command_disabled"
+	MsgAdminRequired                MsgKey = "admin_required"
+	MsgCardActorRequired            MsgKey = "card_actor_required"
+	MsgMessageTriggerConfirm        MsgKey = "message_trigger_confirm"
+	MsgMessageTriggerReason         MsgKey = "message_trigger_reason"
+	MsgMessageTriggerYes            MsgKey = "message_trigger_yes"
+	MsgMessageTriggerNo             MsgKey = "message_trigger_no"
+	MsgMessageTriggerAdminOnly      MsgKey = "message_trigger_admin_only"
+	MsgMessageTriggerUnavailable    MsgKey = "message_trigger_unavailable"
+	MsgMessageTriggerApproved       MsgKey = "message_trigger_approved"
+	MsgMessageTriggerRejected       MsgKey = "message_trigger_rejected"
+	MsgMessageTriggerWorkDirChanged MsgKey = "message_trigger_workdir_changed"
+	MsgRateLimited                  MsgKey = "rate_limited"
+	MsgPsSent                       MsgKey = "ps_sent"
+	MsgPsSendFailed                 MsgKey = "ps_send_failed"
+	MsgPsEmpty                      MsgKey = "ps_empty"
+	MsgPsNoSession                  MsgKey = "ps_no_session"
 
 	MsgWhoamiTitle     MsgKey = "whoami_title"
 	MsgWhoamiCardTitle MsgKey = "whoami_card_title"
@@ -3590,6 +3591,13 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "已拒絕執行。",
 		LangJapanese:           "タスクの実行を拒否しました。",
 		LangSpanish:            "Tarea rechazada.",
+	},
+	MsgMessageTriggerWorkDirChanged: {
+		LangEnglish:            "The working directory changed. The remaining trigger steps were skipped.",
+		LangChinese:            "工作目录已更改，已停止执行触发规则的后续步骤。",
+		LangTraditionalChinese: "工作目錄已更改，已停止執行觸發規則的後續步驟。",
+		LangJapanese:           "作業ディレクトリが変更されたため、残りのトリガーステップを中止しました。",
+		LangSpanish:            "El directorio de trabajo cambió. Se omitieron los pasos restantes de la regla.",
 	},
 	MsgRateLimited: {
 		LangEnglish:            "⏳ You are sending messages too fast. Please wait a moment.",

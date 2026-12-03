@@ -615,6 +615,69 @@ func (env *cujEnv) activeSession(sessionKey string) *Session {
 // SessionManager. Complements TestSwitchToAgentSession_PreservesHistory.)
 // ===========================================================================
 
+func TestCUJ_A12_MessageTriggerStepsRunInOrder(t *testing.T) {
+	env := newTriggerStepsTestEnv(t, "manual",
+		triggerStepShell("printf 'first shell'", "Write-Output 'first shell'"),
+		MessageTriggerStep{Action: "agent", Prompt: "Use capture $1"},
+		triggerStepShell(
+			"test -f agent-done && printf 'last shell'",
+			"if (-not (Test-Path -LiteralPath agent-done)) { exit 7 }; Write-Output 'last shell'",
+		),
+	)
+	env.sendOrdinary("busy", "existing conversation")
+	env.awaitPrompt("existing conversation")
+
+	acknowledged := make(chan struct{}, 2)
+	source := messageTriggerTestMessage(env.platform, "sequence", "run sequence sample", false)
+	source.OnAccepted = func() { acknowledged <- struct{}{} }
+	env.engine.ReceiveMessage(env.platform, source)
+	card := env.platform.readCard(t)
+	if env.sentContains("first shell") {
+		t.Fatal("Shell started before approval")
+	}
+	if _, resolved := env.platform.confirm(card.id, "group", "admin", true); !resolved {
+		t.Fatal("administrator could not approve the sequence")
+	}
+	env.waitFor("first Shell result and queued Agent", 5*time.Second, func() bool {
+		return env.sentContains("source:sequence -> first shell") && env.sentContains(env.engine.i18n.T(MsgMessageQueued))
+	})
+	env.session.events <- Event{Type: EventResult, Content: "existing answer", Done: true}
+	env.awaitPrompt("Use capture sample")
+	env.session.events <- Event{Type: EventResult, Content: "nonterminal checkpoint"}
+	env.session.events <- Event{Type: EventPermissionRequest, RequestID: "step-permission", ToolName: "SequenceTestTool"}
+	env.waitFor("permission prompt", 5*time.Second, func() bool { return env.sentContains("SequenceTestTool") })
+	env.sendOrdinary("allow", "allow")
+	env.sendOrdinary("follow", "later user message")
+	env.waitFor("ordinary message queues outside the sequence turn", 5*time.Second, func() bool {
+		return env.sentContains("follow -> " + env.engine.i18n.T(MsgMessageQueued))
+	})
+	select {
+	case feedback := <-env.platform.feedback:
+		t.Fatalf("sequence ended before the Agent finished: %+v", feedback)
+	default:
+	}
+
+	if err := os.WriteFile(filepath.Join(env.workDir, "agent-done"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	env.session.events <- Event{Type: EventResult, Content: "agent answer", Done: true}
+	env.awaitPrompt("later user message")
+	env.awaitOutcome(MessageProcessingSucceeded, true)
+	env.session.events <- Event{Type: EventResult, Content: "later answer", Done: true}
+	env.waitFor("queued user reply", 5*time.Second, func() bool { return env.sentContains("later answer") })
+
+	sent := strings.Join(env.plat.getSent(), "\n")
+	first := strings.Index(sent, "source:sequence -> first shell")
+	agent := strings.Index(sent, "source:sequence -> agent answer")
+	last := strings.Index(sent, "source:sequence cc observer -> last shell")
+	if first < 0 || agent <= first || last <= agent || strings.Count(sent, "source:sequence cc observer") != 1 {
+		t.Fatalf("unexpected sequence result order or CC: %q", sent)
+	}
+	if len(acknowledged) != 1 {
+		t.Fatalf("sequence acknowledged %d times, want once", len(acknowledged))
+	}
+}
+
 func TestCUJ_B3_SwitchPreservesHistoryEndToEnd(t *testing.T) {
 	env := newCUJEnv(t)
 	key := "test:alice"

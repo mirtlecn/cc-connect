@@ -1005,6 +1005,28 @@ timeout_seconds = 10
 
 ### 动作、确认与抄送
 
+在规则编辑器的「执行步骤」中添加并排序动作。规则从第一步执行到最后一步，可配置多个 Shell 步骤和最多一个 Agent 步骤。后续步骤会等待当前步骤结束。Shell 退出失败或超时，以及 Agent 本轮报错或被取消，都会停止后续步骤。规则需要审批时，批准后才开始执行第一步。
+
+- Shell 步骤共享触发时选定的工作目录，每步独立执行。Agent 使用项目已有的会话和权限流程。工作目录在 Agent 步骤开始前变更时，流程停止。
+- 流程的消息变量取自原始触发消息。各步的结果回复到原会话，配置的抄送附在最后一步结果或提前终止的动作报错中。
+- `/ps` 和 `/btw` 标记仅用于直接触发、无前置提示词的单 Agent 规则。
+
+TOML 可以在一条规则下按顺序填写 `steps`。旧规则的单动作字段仍可读取。配置步骤时，在每个步骤内填写其动作字段。
+
+```toml
+[[projects.message_triggers.steps]]
+action = "shell"
+command = "echo Prepare"
+
+[[projects.message_triggers.steps]]
+action = "agent"
+prompt = "根据原始消息处理任务，并将结果保存在工作目录。"
+
+[[projects.message_triggers.steps]]
+action = "shell"
+command = "echo Finished"
+```
+
 - `action = "agent"` 沿用项目已有的 Agent 会话、队列和回复展示设置。`prompt` 是附在原消息前的指令。飞书、Lark 和 Telegram 的最终回复引用原消息，在群聊原生 @ 发件人。钉钉会向原会话发送结果。
 - `action = "shell"` 使用运行 cc-connect 的本机 Shell，在项目当前工作目录执行 `command`，超时为 60 秒。标准输出和标准错误（stdout、stderr）会作为执行结果发送到原会话。
 - 人工确认或模型返回 `confirm` 时，由项目 `admin_from` 中的管理员选择 **是／否**。确认按钮按 `admin_from` 鉴权。群聊的确认请求引用原消息，并在 `cc` 行原生 @ 名单中属于当前渠道的管理员。飞书和 Lark 群聊中，管理员作出决定后，能看到原确认卡的成员都能在卡片上看到确认或拒绝结果。私聊须由名单中的管理员发送触发消息才会收到确认卡，其余发送者会收到权限提示。具备普通命令权限的管理员可用 `/whoami` 查询自己的渠道用户 ID。飞书或 Lark 填 OpenID（`ou_…`），Telegram 填正整数用户 ID。通配符 `*` 无法定位具体用户。确认请求在五分钟后失效，重新加载或修改项目规则以及服务重启也会使请求失效。

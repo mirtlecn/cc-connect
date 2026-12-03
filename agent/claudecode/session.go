@@ -1446,6 +1446,8 @@ func (cs *claudeSession) handleResult(raw map[string]any) {
 			evt.Content = ""
 			evt.Error = fmt.Errorf("quota exhausted")
 			evt.Metadata = map[string]any{"quota_exhausted": true, "quota_resets_at": cs.quotaReset, "quota_credits_required": cs.quotaCredits}
+		} else if isError {
+			evt.Error = fmt.Errorf("Claude Code turn failed")
 		}
 		cs.quotaReset = 0
 		cs.quotaCredits = false

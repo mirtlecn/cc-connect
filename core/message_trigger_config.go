@@ -20,7 +20,7 @@ type MessageTriggerRule struct {
 	Platform     string                `json:"platform" toml:"platform"`
 	GroupMatch   string                `json:"group_match" toml:"group_match"`
 	Groups       []MessageTriggerGroup `json:"groups" toml:"groups"`
-	Action       string                `json:"action" toml:"action"`
+	Action       string                `json:"action,omitempty" toml:"action,omitempty"`
 	PSFollowUp   bool                  `json:"ps_follow_up,omitempty" toml:"ps_follow_up,omitempty"`
 	TriggerMode  string                `json:"trigger_mode" toml:"trigger_mode"`
 	IntentPrompt string                `json:"intent_prompt,omitempty" toml:"intent_prompt,omitempty"`
@@ -28,6 +28,9 @@ type MessageTriggerRule struct {
 	CCUserIDs    []string              `json:"cc_user_ids,omitempty" toml:"cc_user_ids,omitempty"`
 	Prompt       string                `json:"prompt,omitempty" toml:"prompt,omitempty" env:"-"`
 	Command      string                `json:"command,omitempty" toml:"command,omitempty" env:"-"`
+
+	// An omitted Steps field uses the original single-action form.
+	Steps []MessageTriggerStep `json:"steps,omitempty" toml:"steps,omitempty"`
 
 	// Flat fields are accepted when loading the earlier TOML representation.
 	ChatIDs      []string `json:"-" toml:"chat_ids,omitempty"`
@@ -42,6 +45,27 @@ type MessageTriggerRule struct {
 	groupsInScope       []string
 	allGroupsInScope    bool
 	privateChatsInScope bool
+}
+
+type MessageTriggerStep struct {
+	Action     string `json:"action" toml:"action"`
+	Prompt     string `json:"prompt,omitempty" toml:"prompt,omitempty" env:"-"`
+	Command    string `json:"command,omitempty" toml:"command,omitempty" env:"-"`
+	PSFollowUp bool   `json:"ps_follow_up,omitempty" toml:"ps_follow_up,omitempty"`
+}
+
+func (r MessageTriggerRule) actionSteps() []MessageTriggerStep {
+	if r.Steps != nil {
+		return r.Steps
+	}
+	return []MessageTriggerStep{{
+		Action: r.Action, Prompt: r.Prompt, Command: r.Command, PSFollowUp: r.PSFollowUp,
+	}}
+}
+
+func (r MessageTriggerRule) followsUp() bool {
+	steps := r.actionSteps()
+	return len(steps) == 1 && steps[0].PSFollowUp
 }
 
 type MessageTriggerGroup struct {
@@ -170,6 +194,11 @@ func normalizeMessageTriggerRule(rule MessageTriggerRule) (MessageTriggerRule, e
 	if err := normalizeMessageTriggerMode(&rule); err != nil {
 		return rule, err
 	}
+	if rule.Steps != nil {
+		if err := rule.normalizeSteps(); err != nil {
+			return rule, err
+		}
+	}
 	rule.ChatIDs, rule.SenderIDs, rule.MentionedIDs, rule.Keywords = nil, nil, nil, nil
 	rule.Regex, rule.Intent, rule.Match = "", "", ""
 	rule.Confirm = false
@@ -198,6 +227,50 @@ func normalizeMessageTriggerRule(rule MessageTriggerRule) (MessageTriggerRule, e
 		rule.allGroupsInScope, rule.privateChatsInScope = true, true
 	}
 	return rule, nil
+}
+
+func (r *MessageTriggerRule) normalizeSteps() error {
+	if r.Action != "" || r.Prompt != "" || r.Command != "" || r.PSFollowUp {
+		return fmt.Errorf("steps cannot be combined with action, prompt, command, or ps_follow_up at the rule level")
+	}
+	if len(r.Steps) == 0 {
+		return fmt.Errorf("at least one step is required")
+	}
+	r.Steps = slices.Clone(r.Steps)
+	var hasAgent bool
+	for i := range r.Steps {
+		step := &r.Steps[i]
+		step.Action = strings.ToLower(strings.TrimSpace(step.Action))
+		step.Prompt = strings.TrimSpace(step.Prompt)
+		step.Command = strings.TrimSpace(step.Command)
+		if err := step.validate(r.TriggerMode, len(r.Steps)); err != nil {
+			return fmt.Errorf("step %d: %w", i+1, err)
+		}
+		if step.Action == "agent" {
+			if hasAgent {
+				return fmt.Errorf("step %d: only one agent step is allowed", i+1)
+			}
+			hasAgent = true
+		}
+	}
+	return nil
+}
+
+func (s MessageTriggerStep) validate(triggerMode string, count int) error {
+	switch {
+	case s.Action != "agent" && s.Action != "shell":
+		return fmt.Errorf("action must be agent or shell")
+	case s.PSFollowUp && (count != 1 || s.Action != "agent" || triggerMode != "direct" || s.Prompt != ""):
+		return fmt.Errorf("ps_follow_up requires a single direct agent action without a prompt")
+	case s.Action == "shell" && s.Command == "":
+		return fmt.Errorf("command is required for shell actions")
+	case s.Action == "agent" && s.Command != "":
+		return fmt.Errorf("command is only supported for shell actions")
+	case s.Action == "shell" && s.Prompt != "":
+		return fmt.Errorf("prompt is only supported for agent actions")
+	default:
+		return nil
+	}
 }
 
 func normalizeMessageTriggerMode(rule *MessageTriggerRule) error {
@@ -372,16 +445,6 @@ func (r MessageTriggerRule) validate(platforms []string, model MessageTriggerMod
 		return fmt.Errorf("select a supported channel configured for this project")
 	case len(r.Groups) == 0:
 		return fmt.Errorf("at least one condition group is required")
-	case r.Action != "agent" && r.Action != "shell":
-		return fmt.Errorf("action must be agent or shell")
-	case r.PSFollowUp && (r.Action != "agent" || r.TriggerMode != "direct" || r.Prompt != ""):
-		return fmt.Errorf("ps_follow_up requires a direct agent action without a prompt")
-	case r.Action == "shell" && r.Command == "":
-		return fmt.Errorf("command is required for shell actions")
-	case r.Action == "agent" && r.Command != "":
-		return fmt.Errorf("command is only supported for shell actions")
-	case r.Action == "shell" && r.Prompt != "":
-		return fmt.Errorf("prompt is only supported for agent actions")
 	case r.CCEnabled && len(r.CCUserIDs) == 0:
 		return fmt.Errorf("cc_user_ids is required when cc_enabled is true")
 	case r.TriggerMode != "direct" && r.TriggerMode != "manual" && r.TriggerMode != "intent":
@@ -392,6 +455,8 @@ func (r MessageTriggerRule) validate(platforms []string, model MessageTriggerMod
 		return fmt.Errorf("intent_prompt requires trigger_mode = intent")
 	case r.Enabled && r.TriggerMode == "intent" && !model.configured():
 		return fmt.Errorf("configure message_trigger_model before enabling intent rules")
+	case r.Steps == nil:
+		return r.actionSteps()[0].validate(r.TriggerMode, 1)
 	default:
 		return nil
 	}

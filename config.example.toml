@@ -1195,6 +1195,21 @@ mode = "default" # "default" | "acceptEdits" (edit) | "plan" | "auto" | "bypassP
 # For a Shell action, use action = "shell" and command = "echo trigger-ok" in place of prompt.
 # Shell 动作使用 action = "shell" 和 command = "echo trigger-ok"，并移除 prompt。
 # Shell runs locally and replies with stdout and stderr. / 命令在本机执行，标准输出和标准错误回复到原会话。
+#
+# Use ordered steps for a rule with multiple actions. Keep at most one Agent step.
+# 多步骤规则使用下列执行列表，按顺序运行，可有多个 Shell 步骤和最多一个 Agent 步骤。
+# 使用 steps 时，action、command、prompt、ps_follow_up 写在对应步骤中。
+# [[projects.message_triggers.steps]]
+# action = "shell"
+# command = "echo Prepare"
+#
+# [[projects.message_triggers.steps]]
+# action = "agent"
+# prompt = "Review the incoming message and record the result in the working directory."
+#
+# [[projects.message_triggers.steps]]
+# action = "shell"
+# command = "echo Finished"
 
 # Feishu / Lark / 飞书
 # 1. Create an app at https://open.feishu.cn / 在 https://open.feishu.cn 创建应用

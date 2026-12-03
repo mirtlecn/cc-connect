@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { ArrowDown, ArrowUp, Pencil, Plus, Trash2 } from 'lucide-react';
 import { Badge, Button, Card, EmptyState } from '@/components/ui';
 import { ApiError } from '@/api/client';
-import { getMessageTriggers, saveMessageTriggers, type MessageTriggerRule, type MessageTriggerSettings } from '@/api/messageTriggers';
+import { getMessageTriggers, getMessageTriggerSteps, saveMessageTriggers, type MessageTriggerRule, type MessageTriggerSettings } from '@/api/messageTriggers';
 import type { ProjectDetail } from '@/api/projects';
 import MessageTriggerEditor, { isTriggerPlatform, triggerModeLabels } from './MessageTriggerEditor';
 import { chatScopeLabels, conditionLabels } from './MessageTriggerConditionGroups';
@@ -120,6 +120,7 @@ export default function ProjectMessageTriggers({ project }: { project: ProjectDe
         <ul className="divide-y divide-gray-200 dark:divide-white/10" aria-busy={saving}>
           {rules.map((rule, index) => {
             const toggle = t(rule.enabled ? 'messageTriggers.disable' : 'messageTriggers.enable');
+            const stepSummary = getMessageTriggerSteps(rule).map(step => t(`messageTriggers.${step.action}`)).join(' → ');
             const defaultScope = !rule.groups?.some(group => group.conditions.some(condition => condition.type === 'chat_scope' || condition.type === 'group'));
             const expression = rule.groups?.map(group => {
               const scope = group.conditions.find(condition => condition.type === 'chat_scope');
@@ -139,7 +140,7 @@ export default function ProjectMessageTriggers({ project }: { project: ProjectDe
                   <h4 className="break-words text-sm font-medium text-gray-900 dark:text-white">{rule.name}</h4>
                   <div className="flex flex-wrap gap-1.5">
                     <Badge>{isTriggerPlatform(rule.platform) ? t(`messageTriggers.platforms.${rule.platform}`) : rule.platform}</Badge>
-                    <Badge>{t(`messageTriggers.${rule.action}`)}</Badge>
+                    {stepSummary && <Badge>{stepSummary}</Badge>}
                     {defaultScope && <Badge variant="outline">{t(chatScopeLabels.all)}</Badge>}
                     <Badge variant="outline">{t(triggerModeLabels[rule.trigger_mode ?? 'direct'])}</Badge>
                     {rule.cc_enabled && <Badge variant="outline">{t('messageTriggers.ccCount', { total: rule.cc_user_ids?.length ?? 0 })}</Badge>}

@@ -5,6 +5,7 @@ import { Button, Field, Input, Modal, Textarea, selectClassName } from '@/compon
 import type { MessageTriggerMode, MessageTriggerRule } from '@/api/messageTriggers';
 import MessageTriggerConditionGroups, { createGroupDrafts, serializeGroups } from './MessageTriggerConditionGroups';
 import { idListClassName, parseLines } from './MessageTriggerFields';
+import MessageTriggerSteps, { createStepDrafts, serializeSteps } from './MessageTriggerSteps';
 
 export const triggerPlatforms = ['feishu', 'lark', 'telegram', 'dingtalk'] as const;
 type TriggerPlatform = typeof triggerPlatforms[number];
@@ -45,13 +46,11 @@ export default function MessageTriggerEditor({ rule, platforms, saving, conflict
     platform: rule?.platform ?? platforms[0] ?? '',
     groupMatch: rule?.group_match ?? 'or',
     groups: createGroupDrafts(rule?.groups),
-    action: rule?.action ?? 'agent',
+    steps: createStepDrafts(rule),
     triggerMode: rule?.trigger_mode ?? 'direct',
     intentPrompt: rule?.intent_prompt ?? '',
     ccEnabled: rule?.cc_enabled ?? false,
     ccUserIDs: rule?.cc_user_ids?.join('\n') ?? '',
-    prompt: rule?.prompt ?? '',
-    command: rule?.command ?? '',
   }));
 
   function update<K extends keyof typeof draft>(key: K, value: (typeof draft)[K]) {
@@ -59,6 +58,7 @@ export default function MessageTriggerEditor({ rule, platforms, saving, conflict
   }
 
   const groups = serializeGroups(draft.groups);
+  const steps = serializeSteps(draft.steps, draft.triggerMode);
   const isDingTalk = draft.platform === 'dingtalk';
   const ccEnabled = !isDingTalk && draft.ccEnabled;
   const ccIDs = isDingTalk ? [] : parseLines(draft.ccUserIDs);
@@ -66,30 +66,27 @@ export default function MessageTriggerEditor({ rule, platforms, saving, conflict
   const platformAvailable = platforms.some(platform => platform === draft.platform);
   const modeAvailable = !isDingTalk || draft.triggerMode === 'direct';
   const intentPrompt = draft.intentPrompt.trim();
-  const valid = draft.name.trim() && platformAvailable && modeAvailable && groups !== null
+  const valid = draft.name.trim() && platformAvailable && modeAvailable && groups !== null && steps !== null
     && (draft.triggerMode !== 'intent' || intentPrompt !== '')
-    && (draft.action === 'agent' || draft.command.trim()) && !invalidCcIDs && (!ccEnabled || ccIDs.length > 0);
+    && !invalidCcIDs && (!ccEnabled || ccIDs.length > 0);
   const modeHint = isDingTalk
     ? t('messageTriggers.dingTalkModeHint')
     : draft.triggerMode === 'intent' ? undefined : t(`messageTriggers.${draft.triggerMode}ModeHint`);
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (saving || conflict || !valid || !groups) return;
+    if (saving || conflict || !valid || !groups || !steps) return;
     onSave({
       name: draft.name.trim(),
       enabled: draft.enabled,
       platform: draft.platform,
       group_match: draft.groupMatch,
       groups,
-      action: draft.action,
-      ps_follow_up: rule?.ps_follow_up,
+      steps,
       trigger_mode: draft.triggerMode,
       intent_prompt: draft.triggerMode === 'intent' ? intentPrompt : undefined,
       cc_enabled: ccEnabled,
       cc_user_ids: ccIDs,
-      prompt: draft.action === 'agent' ? draft.prompt : '',
-      command: draft.action === 'shell' ? draft.command : '',
     });
   }
 
@@ -130,42 +127,26 @@ export default function MessageTriggerEditor({ rule, platforms, saving, conflict
               </>
             )}
           </div>
-          <div className="space-y-3 border-t border-gray-200 pt-4 dark:border-white/10">
-            <Field label={t('messageTriggers.action')}>
-              <select className={selectClassName} value={draft.action} onChange={event => update('action', event.target.value === 'shell' ? 'shell' : 'agent')}>
-                <option value="agent">{t('messageTriggers.agent')}</option>
-                <option value="shell">{t('messageTriggers.shell')}</option>
-              </select>
-            </Field>
-            {draft.action === 'agent' ? (
-              <Field label={t('messageTriggers.prompt')} hint={t('messageTriggers.promptHint')}>
-                <Textarea rows={3} value={draft.prompt} onChange={event => update('prompt', event.target.value)} />
+          <MessageTriggerSteps steps={draft.steps} mode={draft.triggerMode} onChange={steps => update('steps', steps)} />
+          {!isDingTalk && (
+            <div className="space-y-3 border-t border-gray-200 pt-4 dark:border-white/10">
+              <div className="space-y-1">
+                <label className="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+                  <input type="checkbox" checked={draft.ccEnabled} onChange={event => update('ccEnabled', event.target.checked)}
+                    aria-describedby={ccHintId} className="accent-accent" />
+                  {t('messageTriggers.ccEnabled')}
+                </label>
+                <p id={ccHintId} className="pl-5 text-xs text-gray-500 dark:text-gray-400">
+                  {t('messageTriggers.ccHint')}
+                </p>
+              </div>
+              <Field label={t('messageTriggers.ccUserIDs')} hint={t(draft.platform === 'telegram' ? 'messageTriggers.ccTelegramIDs' : 'messageTriggers.ccFeishuIDs')}>
+                <Textarea required={draft.ccEnabled} rows={2} wrap="off" className={idListClassName} value={draft.ccUserIDs}
+                  aria-invalid={invalidCcIDs || undefined} onChange={event => update('ccUserIDs', event.target.value)} />
               </Field>
-            ) : (
-              <Field label={t('messageTriggers.command')} hint={t('messageTriggers.shellHint')}>
-                <Textarea required rows={3} className="font-mono" placeholder="pwd" value={draft.command} onChange={event => update('command', event.target.value)} />
-              </Field>
-            )}
-            {!isDingTalk && (
-              <>
-                <div className="space-y-1">
-                  <label className="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
-                    <input type="checkbox" checked={draft.ccEnabled} onChange={event => update('ccEnabled', event.target.checked)}
-                      aria-describedby={ccHintId} className="accent-accent" />
-                    {t('messageTriggers.ccEnabled')}
-                  </label>
-                  <p id={ccHintId} className="pl-5 text-xs text-gray-500 dark:text-gray-400">
-                    {t('messageTriggers.ccHint')}
-                  </p>
-                </div>
-                <Field label={t('messageTriggers.ccUserIDs')} hint={t(draft.platform === 'telegram' ? 'messageTriggers.ccTelegramIDs' : 'messageTriggers.ccFeishuIDs')}>
-                  <Textarea required={draft.ccEnabled} rows={2} wrap="off" className={idListClassName} value={draft.ccUserIDs}
-                    aria-invalid={invalidCcIDs || undefined} onChange={event => update('ccUserIDs', event.target.value)} />
-                </Field>
-                {invalidCcIDs && <p role="alert" className="text-xs text-red-600 dark:text-red-400">{t('messageTriggers.ccInvalidIDs')}</p>}
-              </>
-            )}
-          </div>
+              {invalidCcIDs && <p role="alert" className="text-xs text-red-600 dark:text-red-400">{t('messageTriggers.ccInvalidIDs')}</p>}
+            </div>
+          )}
           <label className="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
             <input type="checkbox" checked={draft.enabled} onChange={event => update('enabled', event.target.checked)} className="accent-accent" />
             {t('messageTriggers.enabled')}

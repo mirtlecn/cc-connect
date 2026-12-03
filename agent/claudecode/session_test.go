@@ -108,6 +108,50 @@ func TestHandleResultParsesUsage(t *testing.T) {
 	}
 }
 
+func TestHandleResultPreservesOrdinaryTurnFailure(t *testing.T) {
+	tests := []struct {
+		subtype   string
+		isError   bool
+		wantDone  bool
+		wantError bool
+	}{
+		{subtype: "error_during_execution", isError: true, wantDone: true, wantError: true},
+		{subtype: "success", wantDone: true},
+		{subtype: "compact", isError: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.subtype, func(t *testing.T) {
+			cs := newWindowTestSession(t, "")
+			cs.handleResult(map[string]any{
+				"type":       "result",
+				"subtype":    tt.subtype,
+				"is_error":   tt.isError,
+				"session_id": "test-session",
+				"result":     "provider result",
+				"usage": map[string]any{
+					"input_tokens":                float64(312),
+					"output_tokens":               float64(17),
+					"cache_creation_input_tokens": float64(42),
+					"cache_read_input_tokens":     float64(101),
+				},
+			})
+
+			event := <-cs.events
+			if event.Type != core.EventResult || event.Done != tt.wantDone || (event.Error != nil) != tt.wantError {
+				t.Fatalf("result = %+v, want EventResult with Done=%t and error=%t", event, tt.wantDone, tt.wantError)
+			}
+			if event.Content != "provider result" || event.SessionID != "test-session" ||
+				event.InputTokens != 312 || event.OutputTokens != 17 ||
+				event.CacheCreationInputTokens != 42 || event.CacheReadInputTokens != 101 || len(event.Metadata) != 0 {
+				t.Fatalf("result metadata or content changed: %+v", event)
+			}
+			if event.Error != nil && strings.Contains(event.Error.Error(), event.Content) {
+				t.Fatalf("ordinary error contains provider content: %v", event.Error)
+			}
+		})
+	}
+}
+
 // TestHandleResultCompactionSubtypeIsNotTerminal is a regression test for
 // issue #481: Claude Code's mid-turn context compaction emits a
 // `type:"result"` event with `subtype:"compact"` (newer CLI) or

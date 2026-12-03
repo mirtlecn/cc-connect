@@ -295,7 +295,8 @@ func patchProjectMessageTriggerBlocks(data string, projectIndex, projectCount in
 func isMessageTriggerTableHeader(line string) bool {
 	return matchTableHeader(line, "[[projects.message_triggers]]") ||
 		matchTableHeader(line, "[[projects.message_triggers.groups]]") ||
-		matchTableHeader(line, "[[projects.message_triggers.groups.conditions]]")
+		matchTableHeader(line, "[[projects.message_triggers.groups.conditions]]") ||
+		matchTableHeader(line, "[[projects.message_triggers.steps]]")
 }
 
 func beforeTrailingConfigComments(lines []string, start, end int) int {

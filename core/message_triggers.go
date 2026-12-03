@@ -27,6 +27,7 @@ type messageTriggerCCPlatform interface {
 type messageTriggerReply struct {
 	source    any
 	ccUserIDs []string
+	agentStep *messageTriggerAgentStep
 }
 
 type messageTriggerResultKey struct{}
@@ -184,7 +185,7 @@ func (e *Engine) matchesMessageTrigger(rule MessageTriggerRule, p Platform, msg 
 	if !rule.watches(p.Name(), msg.Trigger) {
 		return false
 	}
-	if rule.PSFollowUp {
+	if rule.followsUp() {
 		if _, ok := SplitPSFollowUp(msg.Trigger.Body); !ok || e.disabledCmdsFor(msg.UserID)["ps"] {
 			return false
 		}
@@ -260,12 +261,11 @@ func (e *Engine) matchMessageTrigger(p Platform, msg *Message, at time.Time, eva
 			return nil, false
 		}
 		msg.triggerReason = reason
-		template := rule.Prompt
-		if rule.Action == "shell" {
-			template = rule.Command
-		}
-		if messageTriggerActionReference.MatchString(template) {
-			msg.triggerCaptures = rule.captureGroups(event, at)
+		for _, step := range rule.actionSteps() {
+			if messageTriggerActionReference.MatchString(step.Prompt) || messageTriggerActionReference.MatchString(step.Command) {
+				msg.triggerCaptures = rule.captureGroups(event, at)
+				break
+			}
 		}
 		return rule, false
 	}
@@ -364,7 +364,7 @@ func (e *Engine) prepareMessageTrigger(p Platform, msg *Message, at time.Time, e
 	if rule.CCEnabled {
 		msg.triggerReplyCtx.ccUserIDs = rule.CCUserIDs
 	}
-	slog.Info("message trigger matched", "project", e.name, "rule", rule.Name, "action", rule.Action,
+	slog.Info("message trigger matched", "project", e.name, "rule", rule.Name, "steps", len(rule.actionSteps()),
 		"platform", p.Name(), "msg_id", msg.MessageID)
 	return rule, false
 }

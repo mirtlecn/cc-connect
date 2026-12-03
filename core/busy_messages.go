@@ -58,7 +58,8 @@ func (e *Engine) maybeSteerBusyMessage(p Platform, msg *Message, key string, ses
 	state.mu.Lock()
 	steerer, ok := state.agentSession.(TurnSteerer)
 	if !ok || state.stopped || state.turnCancelled || state.busySession != session || !session.Busy() ||
-		state.pending != nil || state.pendingUserInput != nil || len(state.pendingMessages) != 0 {
+		state.pending != nil || state.pendingUserInput != nil || len(state.pendingMessages) != 0 ||
+		state.triggerReplyCtx.hasAgentStep() {
 		state.mu.Unlock()
 		return false
 	}

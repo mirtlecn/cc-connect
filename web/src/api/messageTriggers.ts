@@ -15,20 +15,31 @@ export interface MessageTriggerGroup {
   conditions: MessageTriggerCondition[];
 }
 
-export interface MessageTriggerRule {
+export type MessageTriggerStep =
+  | { action: 'agent'; prompt?: string; ps_follow_up?: boolean }
+  | { action: 'shell'; command: string };
+
+interface MessageTriggerRuleFields {
   name: string;
   enabled: boolean;
   platform: string;
   group_match: MessageTriggerMatch;
   groups: MessageTriggerGroup[];
-  action: 'agent' | 'shell';
-  ps_follow_up?: boolean;
   trigger_mode: MessageTriggerMode;
   intent_prompt?: string;
   cc_enabled?: boolean;
   cc_user_ids?: string[];
-  prompt?: string;
-  command?: string;
+}
+
+export type MessageTriggerRule = MessageTriggerRuleFields & (
+  | { steps: MessageTriggerStep[]; action?: never; prompt?: never; command?: never; ps_follow_up?: never }
+  | { steps?: never; action: MessageTriggerStep['action']; prompt?: string; command?: string; ps_follow_up?: boolean }
+);
+
+export function getMessageTriggerSteps(rule: MessageTriggerRule): MessageTriggerStep[] {
+  if (rule.steps !== undefined) return rule.steps;
+  if (rule.action === 'shell') return [{ action: 'shell', command: rule.command ?? '' }];
+  return [{ action: 'agent', prompt: rule.prompt, ps_follow_up: rule.ps_follow_up }];
 }
 
 export interface MessageTriggerSettings {
