@@ -126,7 +126,7 @@ func TestMergeForwardImagesUseOuterContainer(t *testing.T) {
 						}
 					} else {
 						var files []core.FileAttachment
-						text, images, files = p.parseMergeForward("om_root")
+						text, images, files = p.parseMergeForward(t.Context(), "om_root")
 						if len(files) != len(wantFiles) {
 							t.Errorf("files = %d, want %d", len(files), len(wantFiles))
 						}

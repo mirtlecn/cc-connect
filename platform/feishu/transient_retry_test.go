@@ -18,6 +18,37 @@ import (
 	lark "github.com/larksuite/oapi-sdk-go/v3"
 )
 
+func TestSendReplyContent_UsesBoundedDeadlineDuringInboundDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		rc   replyContext
+	}{
+		{name: "reply", rc: replyContext{messageID: "om_example"}},
+		{name: "create", rc: replyContext{chatID: "oc_example"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			observed := make(chan time.Duration, 1)
+			transport := &deadlineProbeTransport{observed: observed}
+			p := &Platform{
+				platformName: "feishu",
+				client: lark.NewClient("send-deadline-test", "test-secret",
+					lark.WithHttpClient(&http.Client{Transport: transport})),
+			}
+			if err := p.Reply(t.Context(), tc.rc, "example"); err == nil {
+				t.Fatal("expected simulated network failure")
+			}
+			select {
+			case remaining := <-observed:
+				if remaining <= 0 || remaining > messageSendTimeout {
+					t.Fatalf("message request deadline remaining=%v, want (0,%v]", remaining, messageSendTimeout)
+				}
+			default:
+				t.Fatal("message request did not reach transport")
+			}
+		})
+	}
+}
+
 // ─── isTransientError unit tests ───────────────────────────────────────────
 
 func TestIsTransientError(t *testing.T) {

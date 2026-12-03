@@ -342,9 +342,9 @@ func TestReceiptAcknowledgement_TypingStopsBeforeReceiptCompletes(t *testing.T) 
 	unblock()
 }
 
-type receiptDeadlineTransport struct{ observed chan time.Duration }
+type deadlineProbeTransport struct{ observed chan time.Duration }
 
-func (rt *receiptDeadlineTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+func (rt *deadlineProbeTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if strings.Contains(r.URL.Path, "/auth/") {
 		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"code":0,"expire":7200,"tenant_access_token":"test-token"}`))}, nil
 	}
@@ -354,13 +354,13 @@ func (rt *receiptDeadlineTransport) RoundTrip(r *http.Request) (*http.Response, 
 	} else {
 		rt.observed <- time.Until(deadline)
 	}
-	return nil, errors.New("simulated receipt network failure")
+	return nil, errors.New("simulated network failure")
 }
 
 func TestReceiptAcknowledgement_HTTPRequestHasBoundedDeadline(t *testing.T) {
 	p := receiptTestPlatform(t, map[string]any{"ack_emoji": "Get"}, func(w http.ResponseWriter, r *http.Request) { t.Error("unexpected real HTTP request") })
 	observed := make(chan time.Duration, 1)
-	p.client = lark.NewClient("deadline-test", "test-secret", lark.WithHttpClient(&http.Client{Transport: &receiptDeadlineTransport{observed: observed}}))
+	p.client = lark.NewClient("deadline-test", "test-secret", lark.WithHttpClient(&http.Client{Transport: &deadlineProbeTransport{observed: observed}}))
 	p.handler = func(_ core.Platform, m *core.Message) { m.OnAccepted() }
 	p.dispatchCoreMessage(receiptMessage())
 	select {

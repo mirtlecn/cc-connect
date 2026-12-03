@@ -1,6 +1,7 @@
 package feishu
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 
@@ -12,7 +13,7 @@ import (
 // localized "attachment unavailable" notice so the agent knows an attachment
 // existed instead of silently answering from the text alone; successful
 // siblings still reach the normal core file-saving pipeline.
-func (p *Platform) downloadPostFiles(messageID string, postFiles []postFile, text string) ([]core.FileAttachment, []string) {
+func (p *Platform) downloadPostFiles(ctx context.Context, messageID string, postFiles []postFile, text string) ([]core.FileAttachment, []string) {
 	var files []core.FileAttachment
 	var notices []string
 	i18n := core.NewI18n(core.DetectLanguage(text))
@@ -26,7 +27,7 @@ func (p *Platform) downloadPostFiles(messageID string, postFiles []postFile, tex
 			slog.Warn(p.tag()+": invalid post file metadata", "message_id", messageID, "is_folder", file.IsFolder)
 			continue
 		}
-		data, err := p.downloadResource(messageID, file.FileKey, "file")
+		data, err := p.downloadResource(ctx, messageID, file.FileKey, "file")
 		if err != nil {
 			slog.Error(p.tag()+": download post file failed", "message_id", messageID, "error", err)
 			notices = append(notices, i18n.Tf(core.MsgAttachmentUnavailable, name))

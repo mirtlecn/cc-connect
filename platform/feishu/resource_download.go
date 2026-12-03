@@ -41,6 +41,8 @@ import (
 // replayAPIClient pattern already in use elsewhere in this package.
 
 const (
+	resourceTokenTimeout = 10 * time.Second
+
 	// resourceRangeProbeTimeout bounds the initial HEAD probe. Feishu usually
 	// responds in well under a second; 5 s is a generous outer limit that
 	// still feels snappy to users.
@@ -93,7 +95,9 @@ func (p *Platform) downloadResourceChunked(ctx context.Context, messageID, fileK
 		p.resourceMaxBytes = defaultResourceMaxBytes
 	}
 
-	token, err := p.fetchResourceTokenOrDefault(ctx)
+	tokenCtx, cancel := context.WithTimeout(ctx, resourceTokenTimeout)
+	token, err := p.fetchResourceTokenOrDefault(tokenCtx)
+	cancel()
 	if err != nil {
 		return nil, fmt.Errorf("%s: resource download auth: %w", p.tag(), err)
 	}

@@ -214,7 +214,7 @@ func (p *Platform) mentionedCommand(msgType, content string, mentions []*larkim.
 // downloadStagedAttachments fetches the bytes of released attachments.
 // Recalled items are skipped. A failed download is reported as a note so the
 // agent knows something the user referred to is missing.
-func (p *Platform) downloadStagedAttachments(_ context.Context, items []stagedAttachment) ([]core.ImageAttachment, []core.FileAttachment, []string) {
+func (p *Platform) downloadStagedAttachments(ctx context.Context, items []stagedAttachment) ([]core.ImageAttachment, []core.FileAttachment, []string) {
 	var images []core.ImageAttachment
 	var files []core.FileAttachment
 	var notes []string
@@ -234,7 +234,7 @@ func (p *Platform) downloadStagedAttachments(_ context.Context, items []stagedAt
 		}
 		switch item.msgType {
 		case "image":
-			data, mimeType, err := p.downloadImage(item.messageID, body.ImageKey)
+			data, mimeType, err := p.downloadImage(ctx, item.messageID, body.ImageKey)
 			if err != nil {
 				slog.Error(p.tag()+": download staged image failed", "message_id", item.messageID, "error", err)
 				notes = append(notes, "[an earlier image could not be downloaded]")
@@ -246,7 +246,7 @@ func (p *Platform) downloadStagedAttachments(_ context.Context, items []stagedAt
 			if name == "" && item.msgType == "media" {
 				name = "video.mp4"
 			}
-			data, err := p.downloadResource(item.messageID, body.FileKey, "file")
+			data, err := p.downloadResource(ctx, item.messageID, body.FileKey, "file")
 			if err != nil {
 				slog.Error(p.tag()+": download staged file failed", "message_id", item.messageID, "error", err)
 				notes = append(notes, fmt.Sprintf("[earlier file %q could not be downloaded]", name))

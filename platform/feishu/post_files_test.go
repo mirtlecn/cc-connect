@@ -108,7 +108,7 @@ func TestParsePostBodyPicksOneLocaleForTextAndFiles(t *testing.T) {
 		`"en_us":{"content":[[{"tag":"text","text":"english"}]],"files":[{"file_key":"en","file_name":"en.csv"}]}}`
 	for i := 0; i < 200; i++ {
 		post := mustParsePost(t, p, raw)
-		texts, _ := p.extractPostParts("", post)
+		texts, _ := p.extractPostParts(t.Context(), "", post)
 		files := post.Files
 		if len(texts) != 1 || len(files) != 1 {
 			t.Fatalf("texts=%v files=%v", texts, files)
@@ -173,7 +173,7 @@ func TestFormatMergeForwardTreeSurfacesPostFiles(t *testing.T) {
 	}
 	var sb strings.Builder
 	var files []core.FileAttachment
-	p.formatMergeForwardTree("om_root", "om_root", children, map[string]string{"ou_alice": "Alice"}, &sb, new([]core.ImageAttachment), &files, 0)
+	p.formatMergeForwardTree(t.Context(), "om_root", "om_root", children, map[string]string{"ou_alice": "Alice"}, &sb, new([]core.ImageAttachment), &files, 0)
 	out := sb.String()
 	if len(files) != 3 || files[0].FileName != "a.csv" || files[1].FileName != "b.xlsx" || files[2].FileName != "nested.csv" {
 		t.Fatalf("files = %+v, want a.csv, b.xlsx, nested.csv", files)

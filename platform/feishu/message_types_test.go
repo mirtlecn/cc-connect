@@ -102,7 +102,7 @@ func TestParseMergeForward_DownloadsFilesThroughOuterContainer(t *testing.T) {
 			p := newTestPlatformForDownload(srv.URL, 8*1024*1024, 512*1024*1024)
 			p.client = lark.NewClient("test-forward-client", "unused",
 				lark.WithEnableTokenCache(false), lark.WithOpenBaseUrl(srv.URL), lark.WithHttpClient(srv.Client()))
-			text, images, files := p.parseMergeForward("om_root")
+			text, images, files := p.parseMergeForward(t.Context(), "om_root")
 			if strings.Contains(text, "download failed") {
 				t.Errorf("forwarded text = %q, want no download failure", text)
 			}
@@ -442,7 +442,7 @@ func TestFormatMergeForwardTree_DescribesUnhandledTypes(t *testing.T) {
 		item("om_4", "audio", `{"file_key":"file_v3","duration":2000}`),
 	}}
 	var sb strings.Builder
-	(&Platform{platformName: "feishu"}).formatMergeForwardTree("om_root", "om_root", children, map[string]string{"ou_alice": "Alice"}, &sb, new([]core.ImageAttachment), new([]core.FileAttachment), 0)
+	(&Platform{platformName: "feishu"}).formatMergeForwardTree(t.Context(), "om_root", "om_root", children, map[string]string{"ou_alice": "Alice"}, &sb, new([]core.ImageAttachment), new([]core.FileAttachment), 0)
 	out := sb.String()
 	for _, want := range []string{
 		"Alice: " + videoChatText + "\n",

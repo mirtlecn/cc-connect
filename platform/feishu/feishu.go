@@ -267,6 +267,7 @@ type Platform struct {
 	imageBatchMu           sync.Mutex
 	imageBatch             map[string]*imageBatchEntry
 	imageBatchWindow       time.Duration // quiet period before flushing a batch; 0 means use defaultImageBatchWindow
+	inboundOrder           inboundDeliveryOrder
 	inboundCoalesceWindow  time.Duration
 	inboundDispatchMu      sync.Mutex // serialize timer delivery with immediate commands
 	inboundCoalesceMu      sync.Mutex
@@ -372,6 +373,7 @@ type imageBatchEntry struct {
 	createTimeMs int64
 	parentID     string
 	timer        *time.Timer
+	sequence     uint64
 }
 
 // compile-time interface assertions
@@ -808,6 +810,7 @@ func (p *Platform) notifyReady() {
 }
 
 func (p *Platform) Start(handler core.MessageHandler) error {
+	p.inboundOrder.start()
 	p.inboundCoalesceMu.Lock()
 	p.inboundCoalesceStopped = false
 	p.inboundCoalesceMu.Unlock()
@@ -1457,7 +1460,6 @@ func (p *Platform) markMessageRecalled(messageID string) {
 
 	now := time.Now()
 	p.recalledMu.Lock()
-	defer p.recalledMu.Unlock()
 
 	if p.recalledMsgIDs == nil {
 		p.recalledMsgIDs = make(map[string]time.Time)
@@ -1468,6 +1470,8 @@ func (p *Platform) markMessageRecalled(messageID string) {
 		}
 	}
 	p.recalledMsgIDs[messageID] = now
+	p.recalledMu.Unlock()
+	p.inboundOrder.recall(messageID)
 }
 
 func (p *Platform) isMessageRecalled(messageID string) bool {
@@ -1692,11 +1696,17 @@ func (p *Platform) populateWorkspaceChannelKeys(msg *core.Message) {
 // of quiet time. A context mismatch (different parentID or userID) flushes the
 // existing batch immediately before the new one starts.
 //
-// The timer callback captures the entry pointer; flushImageBatchByRef verifies
-// the entry hasn't been superseded before dispatching, so a stale timer firing
-// after a replace or Stop will be a safe no-op.
+// Timer delivery follows the same order as messages. The batch pointer and
+// sequence identify the current timer even if an older callback is queued.
 func (p *Platform) bufferImage(sessionKey string, entry *imageBatchEntry) {
 	p.imageBatchMu.Lock()
+	p.mu.RLock()
+	stopping := p.lifecycleStopping
+	p.mu.RUnlock()
+	if stopping {
+		p.imageBatchMu.Unlock()
+		return
+	}
 	if p.imageBatch == nil {
 		// Lazy-init so tests that construct &Platform{} directly can still
 		// exercise the image path without remembering to allocate the map.
@@ -1726,18 +1736,18 @@ func (p *Platform) bufferImage(sessionKey string, entry *imageBatchEntry) {
 		if entry.createTimeMs > existing.createTimeMs {
 			existing.createTimeMs = entry.createTimeMs
 		}
-		ref := existing
-		existing.timer = time.AfterFunc(p.batchWindow(), func() {
-			p.flushImageBatchByRef(sessionKey, ref)
-		})
+		entry = existing
 	} else {
-		// Start a fresh batch with its own timer.
-		ref := entry
-		entry.timer = time.AfterFunc(p.batchWindow(), func() {
-			p.flushImageBatchByRef(sessionKey, ref)
-		})
 		p.imageBatch[sessionKey] = entry
 	}
+	entry.sequence++
+	sequence := entry.sequence
+	entry.timer = time.AfterFunc(p.batchWindow(), func() {
+		delivery := p.inboundOrder.begin(context.Background(), sessionKey, "")
+		if delivery != nil {
+			delivery.finish(func() { p.flushImageBatchByRef(sessionKey, entry, sequence) })
+		}
+	})
 
 	p.imageBatchMu.Unlock()
 
@@ -1746,13 +1756,11 @@ func (p *Platform) bufferImage(sessionKey string, entry *imageBatchEntry) {
 	}
 }
 
-// flushImageBatchByRef dispatches the batch iff the map still points at the
-// same entry pointer (i.e. the timer wasn't superseded). Called by the
-// AfterFunc timer callback.
-func (p *Platform) flushImageBatchByRef(sessionKey string, ref *imageBatchEntry) {
+// flushImageBatchByRef dispatches the batch only for its current timer.
+func (p *Platform) flushImageBatchByRef(sessionKey string, ref *imageBatchEntry, sequence uint64) {
 	p.imageBatchMu.Lock()
 	current, ok := p.imageBatch[sessionKey]
-	if !ok || current != ref {
+	if !ok || current != ref || current.sequence != sequence {
 		p.imageBatchMu.Unlock()
 		return
 	}
@@ -1766,14 +1774,8 @@ func (p *Platform) flushImageBatchByRef(sessionKey string, ref *imageBatchEntry)
 }
 
 // flushImageBatchForSession synchronously dispatches the pending image batch
-// (if any) for the given session key, then returns. Called from non-image
-// dispatchMessage branches (text/audio/file/post/media/...) so an image
-// already buffered for this session is sent to the engine before the new
-// message advances the user-message watermark. Without this flush, the
-// batch timer can fire AFTER the text message has set the watermark, causing
-// core/engine.go to drop the image as stale (see #1686 P1-B and #1395).
-//
-// Safe to call when no batch is buffered for this session — it is a no-op.
+// for this session before delivering a new message that may advance the
+// user-message watermark (see #1686 P1-B and #1395).
 func (p *Platform) flushImageBatchForSession(sessionKey string) {
 	if sessionKey == "" {
 		return
@@ -2421,11 +2423,12 @@ func (p *Platform) onMessage(ctx context.Context, event *larkim.P2MessageReceive
 		parentID = stringValue(msg.RootId)
 	}
 
-	// Dispatch message handling asynchronously so the SDK event loop is not
-	// blocked by IO-heavy operations (image/audio download, handler HTTP calls).
-	// The dedup and old-message checks above remain synchronous to guarantee
-	// correctness before spawning the goroutine.
-	go p.dispatchMessageWithHistory(ctx, msgType, content, mentions, messageID, sessionKey, userID, chatID, chatType, rctx, parentID, createTimeMs, groupHistoryCtx, staged, trigger)
+	// Reserve the delivery order before any asynchronous I/O so that a later
+	// text message cannot overtake an earlier attachment in this session.
+	delivery := p.inboundOrder.begin(ctx, sessionKey, messageID)
+	if delivery != nil {
+		go p.dispatchMessageWithHistory(delivery.ctx, msgType, content, mentions, messageID, sessionKey, userID, chatID, chatType, rctx, parentID, createTimeMs, groupHistoryCtx, staged, trigger, delivery)
+	}
 
 	return nil
 }
@@ -2443,14 +2446,20 @@ func (p *Platform) replyUnauthorizedAccess(ctx context.Context, rctx replyContex
 	}
 }
 
-// dispatchMessage handles the message content parsing, media download, and
-// handler invocation. It runs in its own goroutine so that onMessage returns
-// quickly and does not block the SDK event loop.
+// dispatchMessage runs message preparation and delivery synchronously.
 func (p *Platform) dispatchMessage(ctx context.Context, msgType, content string, mentions []*larkim.MentionEvent, messageID, sessionKey, userID, chatID string, rctx replyContext, parentID string, createTimeMs int64) {
-	p.dispatchMessageWithHistory(ctx, msgType, content, mentions, messageID, sessionKey, userID, chatID, "", rctx, parentID, createTimeMs, groupHistoryContext{}, nil, nil)
+	p.dispatchMessageWithHistory(ctx, msgType, content, mentions, messageID, sessionKey, userID, chatID, "", rctx, parentID, createTimeMs, groupHistoryContext{}, nil, nil, nil)
 }
 
-func (p *Platform) dispatchMessageWithHistory(ctx context.Context, msgType, content string, mentions []*larkim.MentionEvent, messageID, sessionKey, userID, chatID, chatType string, rctx replyContext, parentID string, createTimeMs int64, groupHistoryCtx groupHistoryContext, staged []stagedAttachment, trigger *core.MessageTriggerEvent) {
+func (p *Platform) dispatchMessageWithHistory(ctx context.Context, msgType, content string, mentions []*larkim.MentionEvent, messageID, sessionKey, userID, chatID, chatType string, rctx replyContext, parentID string, createTimeMs int64, groupHistoryCtx groupHistoryContext, staged []stagedAttachment, trigger *core.MessageTriggerEvent, delivery *inboundDelivery) {
+	var deliver func()
+	defer func() {
+		if delivery != nil {
+			delivery.finish(deliver)
+		} else if deliver != nil {
+			deliver()
+		}
+	}()
 	if p.isMessageRecalled(messageID) {
 		slog.Debug(p.tag()+": recalled message ignored in async dispatch", "message_id", messageID)
 		return
@@ -2513,7 +2522,21 @@ func (p *Platform) dispatchMessageWithHistory(ctx context.Context, msgType, cont
 				}
 			}
 		}
-		p.dispatchCoreMessage(msg)
+		deliver = func() {
+			// Send any earlier plain-image batch before this message advances
+			// the session's watermark.
+			p.flushImageBatchForSession(sessionKey)
+			p.dispatchCoreMessage(msg)
+		}
+	}
+	downloadFailed := func(notice string) {
+		deliver = func() {
+			noticeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			if err := p.Send(noticeCtx, rctx, notice); err != nil {
+				slog.Error(p.tag()+": failed to notify user about download failure", "error", err)
+			}
+		}
 	}
 
 	switch msgType {
@@ -2546,10 +2569,6 @@ func (p *Platform) dispatchMessageWithHistory(ctx context.Context, msgType, cont
 			)
 			return
 		}
-		// Flush any image batch buffered earlier in this session so the image
-		// reaches the engine before the text message advances the user-message
-		// watermark (#1686 P1-B, related #1395).
-		p.flushImageBatchForSession(sessionKey)
 		dispatchCore(&core.Message{
 			SessionKey: sessionKey, Platform: p.platformName,
 			MessageID: messageID,
@@ -2567,12 +2586,10 @@ func (p *Platform) dispatchMessageWithHistory(ctx context.Context, msgType, cont
 			slog.Error(p.tag()+": failed to parse image content", "error", err)
 			return
 		}
-		imgData, mimeType, err := p.downloadImage(messageID, imgBody.ImageKey)
+		imgData, mimeType, err := p.downloadImage(ctx, messageID, imgBody.ImageKey)
 		if err != nil {
 			slog.Error(p.tag()+": download image failed", "error", err)
-			if sendErr := p.Send(ctx, rctx, "⚠️ Image download failed (network error). Please resend."); sendErr != nil {
-				slog.Error(p.tag()+": failed to notify user about image download failure", "error", sendErr)
-			}
+			downloadFailed("⚠️ Image download failed (network error). Please resend.")
 			return
 		}
 		// Batch consecutive image-only messages from the same session into a
@@ -2583,7 +2600,7 @@ func (p *Platform) dispatchMessageWithHistory(ctx context.Context, msgType, cont
 		// We only coalesce plain image messages (no quoted context) because
 		// quoted images are usually a single image replying to a prior text.
 		if parentID == "" {
-			p.bufferImage(sessionKey, &imageBatchEntry{
+			entry := &imageBatchEntry{
 				sessionKey:   sessionKey,
 				userID:       userID,
 				userName:     userName,
@@ -2596,7 +2613,8 @@ func (p *Platform) dispatchMessageWithHistory(ctx context.Context, msgType, cont
 				messageIDs:   []string{messageID},
 				createTimeMs: createTimeMs,
 				parentID:     parentID,
-			})
+			}
+			deliver = func() { p.bufferImage(sessionKey, entry) }
 			return
 		}
 		dispatchCore(&core.Message{
@@ -2620,18 +2638,12 @@ func (p *Platform) dispatchMessageWithHistory(ctx context.Context, msgType, cont
 			return
 		}
 		slog.Debug(p.tag()+": audio received", "user", userID, "file_key", audioBody.FileKey)
-		audioData, err := p.downloadResource(messageID, audioBody.FileKey, "file")
+		audioData, err := p.downloadResource(ctx, messageID, audioBody.FileKey, "file")
 		if err != nil {
 			slog.Error(p.tag()+": download audio failed", "error", err)
-			if sendErr := p.Send(ctx, rctx, "⚠️ Voice message download failed (network error). Please resend."); sendErr != nil {
-				slog.Error(p.tag()+": failed to notify user about audio download failure", "error", sendErr)
-			}
+			downloadFailed("⚠️ Voice message download failed (network error). Please resend.")
 			return
 		}
-		// Flush any image batch buffered earlier in this session so the image
-		// reaches the engine before this audio message advances the user-message
-		// watermark (#1686 P1-B).
-		p.flushImageBatchForSession(sessionKey)
 		dispatchCore(&core.Message{
 			SessionKey: sessionKey, Platform: p.platformName,
 			MessageID: messageID,
@@ -2651,13 +2663,13 @@ func (p *Platform) dispatchMessageWithHistory(ctx context.Context, msgType, cont
 		if post == nil {
 			post = &postLang{}
 		}
-		textParts, images := p.extractPostParts(messageID, post, mentions...)
+		textParts, images := p.extractPostParts(ctx, messageID, post, mentions...)
 		userText := strings.Join(textParts, "\n")
 		botID := p.getBotOpenID()
 		if trigger != nil {
 			trigger.Body = stripMentions(userText, mentions, botID)
 		}
-		files, notices := p.downloadPostFiles(messageID, post.Files, userText)
+		files, notices := p.downloadPostFiles(ctx, messageID, post.Files, userText)
 		textParts = append(textParts, notices...)
 		files = append(files, p.downloadQuotedFiles(ctx, p.filterQuotedFilesForUser(quoted.files, mentions, userID))...)
 		text := stripMentions(strings.Join(textParts, "\n"), mentions, botID)
@@ -2666,8 +2678,6 @@ func (p *Platform) dispatchMessageWithHistory(ctx context.Context, msgType, cont
 		if text == "" && historyText == "" && len(images) == 0 && len(files) == 0 && quoted.text == "" && len(quoted.images) == 0 {
 			return
 		}
-		// Flush any image batch buffered earlier in this session (#1686 P1-B).
-		p.flushImageBatchForSession(sessionKey)
 		dispatchCore(&core.Message{
 			SessionKey: sessionKey, Platform: p.platformName,
 			MessageID: messageID,
@@ -2687,18 +2697,14 @@ func (p *Platform) dispatchMessageWithHistory(ctx context.Context, msgType, cont
 			return
 		}
 		slog.Info(p.tag()+": file received", "user", userID, "file_key", fileBody.FileKey, "file_name", fileBody.FileName)
-		fileData, err := p.downloadResource(messageID, fileBody.FileKey, "file")
+		fileData, err := p.downloadResource(ctx, messageID, fileBody.FileKey, "file")
 		if err != nil {
 			slog.Error(p.tag()+": download file failed", "error", err)
-			if sendErr := p.Send(ctx, rctx, "⚠️ File download failed (network error). Please resend."); sendErr != nil {
-				slog.Error(p.tag()+": failed to notify user about file download failure", "error", sendErr)
-			}
+			downloadFailed("⚠️ File download failed (network error). Please resend.")
 			return
 		}
 		slog.Debug(p.tag()+": file downloaded", "file_name", fileBody.FileName, "size", len(fileData))
 		mimeType := http.DetectContentType(fileData)
-		// Flush any image batch buffered earlier in this session (#1686 P1-B).
-		p.flushImageBatchForSession(sessionKey)
 		dispatchCore(&core.Message{
 			SessionKey: sessionKey, Platform: p.platformName,
 			MessageID: messageID,
@@ -2713,13 +2719,11 @@ func (p *Platform) dispatchMessageWithHistory(ctx context.Context, msgType, cont
 		})
 
 	case "merge_forward":
-		text, images, files := p.parseMergeForward(messageID)
+		text, images, files := p.parseMergeForward(ctx, messageID)
 		if text == "" && len(images) == 0 && len(files) == 0 {
 			slog.Warn(p.tag()+": merge_forward produced no content", "message_id", messageID)
 			return
 		}
-		// Flush any image batch buffered earlier in this session (#1686 P1-B).
-		p.flushImageBatchForSession(sessionKey)
 		coreMsg := &core.Message{
 			SessionKey: sessionKey, Platform: p.platformName,
 			MessageID: messageID,
@@ -2741,11 +2745,9 @@ func (p *Platform) dispatchMessageWithHistory(ctx context.Context, msgType, cont
 			return
 		}
 		slog.Info(p.tag()+": sticker received", "user", userID, "file_key", stickerBody.FileKey)
-		imgData, mimeType, err := p.downloadImage(messageID, stickerBody.FileKey)
+		imgData, mimeType, err := p.downloadImage(ctx, messageID, stickerBody.FileKey)
 		if err != nil {
 			slog.Warn(p.tag()+": download sticker failed, falling back to placeholder", "error", err)
-			// Flush any image batch buffered earlier in this session (#1686 P1-B).
-			p.flushImageBatchForSession(sessionKey)
 			dispatchCore(&core.Message{
 				SessionKey: sessionKey, Platform: p.platformName,
 				MessageID: messageID,
@@ -2755,8 +2757,6 @@ func (p *Platform) dispatchMessageWithHistory(ctx context.Context, msgType, cont
 			})
 			return
 		}
-		// Flush any image batch buffered earlier in this session (#1686 P1-B).
-		p.flushImageBatchForSession(sessionKey)
 		dispatchCore(&core.Message{
 			SessionKey: sessionKey, Platform: p.platformName,
 			MessageID: messageID,
@@ -2788,7 +2788,7 @@ func (p *Platform) dispatchMessageWithHistory(ctx context.Context, msgType, cont
 		text += "]"
 		var images []core.ImageAttachment
 		if mediaBody.ImageKey != "" {
-			if thumbData, thumbMime, err := p.downloadImage(messageID, mediaBody.ImageKey); err == nil {
+			if thumbData, thumbMime, err := p.downloadImage(ctx, messageID, mediaBody.ImageKey); err == nil {
 				images = append(images, core.ImageAttachment{MimeType: thumbMime, Data: thumbData})
 			} else {
 				slog.Warn(p.tag()+": download media thumbnail failed", "error", err)
@@ -2801,7 +2801,7 @@ func (p *Platform) dispatchMessageWithHistory(ctx context.Context, msgType, cont
 		// thumbnail and a note, instead of being dropped.
 		var files []core.FileAttachment
 		if mediaBody.FileKey != "" {
-			if videoData, err := p.downloadResource(messageID, mediaBody.FileKey, "file"); err == nil {
+			if videoData, err := p.downloadResource(ctx, messageID, mediaBody.FileKey, "file"); err == nil {
 				name := mediaBody.FileName
 				if name == "" {
 					name = "video.mp4"
@@ -2812,8 +2812,6 @@ func (p *Platform) dispatchMessageWithHistory(ctx context.Context, msgType, cont
 				text += " (video download failed; only the cover image is attached)"
 			}
 		}
-		// Flush any image batch buffered earlier in this session (#1686 P1-B).
-		p.flushImageBatchForSession(sessionKey)
 		dispatchCore(&core.Message{
 			SessionKey: sessionKey, Platform: p.platformName,
 			MessageID: messageID,
@@ -2826,9 +2824,7 @@ func (p *Platform) dispatchMessageWithHistory(ctx context.Context, msgType, cont
 		const upgradeNotice = "请升级至最新版本客户端，以查看内容"
 		text := extractInteractiveCardText(content)
 		if text == "[interactive card]" || strings.Contains(text, upgradeNotice) {
-			cardCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			card := p.fetchSingleMessage(cardCtx, messageID)
-			cancel()
+			card := p.fetchSingleMessage(ctx, messageID)
 			if card != nil && card.text != "[interactive card]" {
 				text = card.text
 			}
@@ -2838,7 +2834,6 @@ func (p *Platform) dispatchMessageWithHistory(ctx context.Context, msgType, cont
 			slog.Debug(p.tag()+": interactive card has no readable text", "message_id", messageID)
 			return
 		}
-		p.flushImageBatchForSession(sessionKey)
 		dispatchCore(&core.Message{
 			SessionKey: sessionKey, Platform: p.platformName,
 			MessageID: messageID,
@@ -2858,8 +2853,6 @@ func (p *Platform) dispatchMessageWithHistory(ctx context.Context, msgType, cont
 		// answer, so pass on a one-line description instead of dropping
 		// the message.
 		slog.Debug(p.tag()+": no dedicated handling for message type, forwarding a placeholder", "type", msgType)
-		// Flush any image batch buffered earlier in this session (#1686 P1-B).
-		p.flushImageBatchForSession(sessionKey)
 		dispatchCore(&core.Message{
 			SessionKey: sessionKey, Platform: p.platformName,
 			MessageID: messageID,
@@ -2874,6 +2867,8 @@ func (p *Platform) dispatchMessageWithHistory(ctx context.Context, msgType, cont
 // message reaches the engine. The SDK client has no request timeout, so without
 // it a request on a dead keep-alive connection blocks the message forever.
 var nameLookupTimeout = 5 * time.Second
+
+const messageLookupTimeout = 5 * time.Second
 
 func (p *Platform) resolveUserName(openID string) string {
 	return p.resolveUserNameInChat(openID, "")
@@ -3337,7 +3332,9 @@ func (p *Platform) fetchSingleMessage(ctx context.Context, messageID string) *ch
 		return nil
 	}
 	apiPath := fmt.Sprintf("/open-apis/im/v1/messages/%s?card_msg_content_type=raw_card_content", messageID)
-	apiResp, err := p.client.Get(ctx, apiPath, nil, larkcore.AccessTokenTypeTenant)
+	lookupCtx, cancel := context.WithTimeout(ctx, messageLookupTimeout)
+	apiResp, err := p.client.Get(lookupCtx, apiPath, nil, larkcore.AccessTokenTypeTenant)
+	cancel()
 	if err != nil {
 		slog.Debug(p.tag()+": fetch single message failed", "message_id", messageID, "error", err)
 		return nil
@@ -3400,7 +3397,7 @@ func (p *Platform) fetchSingleMessage(ctx context.Context, messageID string) *ch
 		if post == nil {
 			post = &postLang{}
 		}
-		textParts, postImages := p.extractPostParts(messageID, post)
+		textParts, postImages := p.extractPostParts(ctx, messageID, post)
 		text = replaceMentions(strings.Join(textParts, "\n"), item.Mentions)
 		images = postImages
 		// Keep post files lazy, with the same mention/sender privacy gates as standalone quoted files.
@@ -3421,7 +3418,7 @@ func (p *Platform) fetchSingleMessage(ctx context.Context, messageID string) *ch
 			ImageKey string `json:"image_key"`
 		}
 		if err := json.Unmarshal([]byte(content), &imgBody); err == nil && imgBody.ImageKey != "" {
-			imgData, mimeType, err := p.downloadImage(messageID, imgBody.ImageKey)
+			imgData, mimeType, err := p.downloadImage(ctx, messageID, imgBody.ImageKey)
 			if err != nil {
 				slog.Error(p.tag()+": download quoted image failed", "error", err, "message_id", messageID, "key", imgBody.ImageKey)
 			} else {
@@ -3475,7 +3472,7 @@ func (p *Platform) fetchSingleMessage(ctx context.Context, messageID string) *ch
 		// stale. Without this expansion the agent only sees "[merge_forward]".
 		// Quoted-forward files are not delivered here. Do not download and
 		// discard their bytes before the quoted-file authorization gates.
-		text, images, _ = p.parseMergeForwardContent(messageID, false)
+		text, images, _ = p.parseMergeForwardContent(ctx, messageID, false)
 		if text == "" {
 			text = "[merge_forward]"
 		}
@@ -4017,15 +4014,17 @@ func extractCardListItems(itemsRaw json.RawMessage, parts *[]string) {
 // parseMergeForward fetches sub-messages of a merge_forward message via the
 // GET /open-apis/im/v1/messages/{message_id} API, then formats them into
 // readable text. Returns combined text, images, and files from the sub-messages.
-func (p *Platform) parseMergeForward(rootMessageID string) (string, []core.ImageAttachment, []core.FileAttachment) {
-	return p.parseMergeForwardContent(rootMessageID, true)
+func (p *Platform) parseMergeForward(ctx context.Context, rootMessageID string) (string, []core.ImageAttachment, []core.FileAttachment) {
+	return p.parseMergeForwardContent(ctx, rootMessageID, true)
 }
 
-func (p *Platform) parseMergeForwardContent(rootMessageID string, includeFiles bool) (string, []core.ImageAttachment, []core.FileAttachment) {
-	resp, err := p.client.Im.Message.Get(context.Background(),
+func (p *Platform) parseMergeForwardContent(ctx context.Context, rootMessageID string, includeFiles bool) (string, []core.ImageAttachment, []core.FileAttachment) {
+	lookupCtx, cancel := context.WithTimeout(ctx, messageLookupTimeout)
+	resp, err := p.client.Im.Message.Get(lookupCtx,
 		larkim.NewGetMessageReqBuilder().
 			MessageId(rootMessageID).
 			Build())
+	cancel()
 	if err != nil {
 		slog.Error(p.tag()+": fetch merge_forward sub-messages failed", "error", err)
 		return "", nil, nil
@@ -4077,7 +4076,7 @@ func (p *Platform) parseMergeForwardContent(rootMessageID string, includeFiles b
 	}
 	var sb strings.Builder
 	sb.WriteString("<forwarded_messages>\n")
-	p.formatMergeForwardTree(rootMessageID, rootMessageID, childrenMap, nameMap, &sb, &allImages, files, 0)
+	p.formatMergeForwardTree(ctx, rootMessageID, rootMessageID, childrenMap, nameMap, &sb, &allImages, files, 0)
 	sb.WriteString("</forwarded_messages>")
 
 	return sb.String(), allImages, allFiles
@@ -4096,7 +4095,7 @@ func replaceMentions(text string, mentions []*larkim.Mention) string {
 // formatMergeForwardTree recursively formats the sub-message tree.
 // Resource downloads use the outer container ID, even for nested forwards.
 // A nil files collector keeps file names in the text without downloading files.
-func (p *Platform) formatMergeForwardTree(parentID, resourceMessageID string, childrenMap map[string][]*larkim.Message, nameMap map[string]string, sb *strings.Builder, images *[]core.ImageAttachment, files *[]core.FileAttachment, depth int) {
+func (p *Platform) formatMergeForwardTree(ctx context.Context, parentID, resourceMessageID string, childrenMap map[string][]*larkim.Message, nameMap map[string]string, sb *strings.Builder, images *[]core.ImageAttachment, files *[]core.FileAttachment, depth int) {
 	if depth > 10 {
 		sb.WriteString(strings.Repeat("    ", depth) + "[nested forwarding truncated]\n")
 		return
@@ -4153,9 +4152,9 @@ func (p *Platform) formatMergeForwardTree(parentID, resourceMessageID string, ch
 			if post == nil {
 				post = &postLang{}
 			}
-			textParts, postImages := p.extractPostParts(resourceMessageID, post)
+			textParts, postImages := p.extractPostParts(ctx, resourceMessageID, post)
 			if files != nil {
-				postAttachments, notices := p.downloadPostFiles(resourceMessageID, post.Files, strings.Join(textParts, "\n"))
+				postAttachments, notices := p.downloadPostFiles(ctx, resourceMessageID, post.Files, strings.Join(textParts, "\n"))
 				*files = append(*files, postAttachments...)
 				textParts = append(textParts, notices...)
 			} else {
@@ -4177,7 +4176,7 @@ func (p *Platform) formatMergeForwardTree(parentID, resourceMessageID string, ch
 				ImageKey string `json:"image_key"`
 			}
 			if err := json.Unmarshal([]byte(content), &imgBody); err == nil && imgBody.ImageKey != "" {
-				imgData, mimeType, err := p.downloadImage(resourceMessageID, imgBody.ImageKey)
+				imgData, mimeType, err := p.downloadImage(ctx, resourceMessageID, imgBody.ImageKey)
 				if err != nil {
 					slog.Error(p.tag()+": download merge_forward image failed", "error", err)
 					sb.WriteString(fmt.Sprintf("%s[%s] %s: [image - download failed]\n", indent, ts, senderName))
@@ -4199,7 +4198,7 @@ func (p *Platform) formatMergeForwardTree(parentID, resourceMessageID string, ch
 				}
 				// Forwarded file resources belong to the outer container, including
 				// files reached through nested merge_forward messages.
-				fileData, err := p.downloadResource(resourceMessageID, fileBody.FileKey, "file")
+				fileData, err := p.downloadResource(ctx, resourceMessageID, fileBody.FileKey, "file")
 				if err != nil {
 					slog.Error(p.tag()+": download merge_forward file failed", "error", err)
 					sb.WriteString(fmt.Sprintf("%s[%s] %s: [file: %s - download failed]\n", indent, ts, senderName, fileBody.FileName))
@@ -4212,7 +4211,7 @@ func (p *Platform) formatMergeForwardTree(parentID, resourceMessageID string, ch
 
 		case "merge_forward":
 			sb.WriteString(fmt.Sprintf("%s[%s] %s: [forwarded messages]\n", indent, ts, senderName))
-			p.formatMergeForwardTree(msgID, resourceMessageID, childrenMap, nameMap, sb, images, files, depth+1)
+			p.formatMergeForwardTree(ctx, msgID, resourceMessageID, childrenMap, nameMap, sb, images, files, depth+1)
 
 		default:
 			if describesFeishuMessageType(msgType) {
@@ -4461,13 +4460,13 @@ func buildFeishuFileMessageContent(msgType, fileKey string) (string, error) {
 	}
 }
 
-func (p *Platform) downloadImage(messageID, imageKey string) ([]byte, string, error) {
+func (p *Platform) downloadImage(ctx context.Context, messageID, imageKey string) ([]byte, string, error) {
 	// Issue #1741: large image bodies suffer the same code=234037 truncation
 	// as files when fetched through the larkim SDK (which cannot set Range
 	// headers). Route image downloads through the same chunked helper used
 	// for files so a 20-MiB screenshot lands whole instead of being capped
 	// at the SDK's ~2 MiB streaming ceiling.
-	data, err := p.downloadResourceChunked(context.Background(), messageID, imageKey, "image")
+	data, err := p.downloadResourceChunked(ctx, messageID, imageKey, "image")
 	if err != nil {
 		return nil, "", fmt.Errorf("%s: image download: %w", p.tag(), err)
 	}
@@ -4477,13 +4476,12 @@ func (p *Platform) downloadImage(messageID, imageKey string) ([]byte, string, er
 	return data, mimeType, nil
 }
 
-func (p *Platform) downloadResource(messageID, fileKey, resType string) ([]byte, error) {
+func (p *Platform) downloadResource(ctx context.Context, messageID, fileKey, resType string) ([]byte, error) {
 	// Issue #1741: the larkim SDK issues a plain GET that Feishu truncates
 	// with code=234037 for resources above ~2 MiB. downloadResourceChunked
 	// bypasses the SDK, sends Range headers, and reassembles the bytes
-	// client-side. All four existing call sites (audio body, file body,
-	// merge_forward file, #1588 quoted file) flow through here unchanged.
-	data, err := p.downloadResourceChunked(context.Background(), messageID, fileKey, resType)
+	// client-side for audio, video and file resources.
+	data, err := p.downloadResourceChunked(ctx, messageID, fileKey, resType)
 	if err != nil {
 		return nil, err
 	}
@@ -4906,7 +4904,7 @@ func (p *Platform) downloadQuotedFiles(ctx context.Context, metas []quotedFileMe
 		if m.fileKey == "" || m.messageID == "" {
 			continue
 		}
-		data, err := p.downloadResource(m.messageID, m.fileKey, "file")
+		data, err := p.downloadResource(ctx, m.messageID, m.fileKey, "file")
 		if err != nil {
 			slog.Warn(p.tag()+": download quoted file failed; skipping this entry",
 				"error", err,
@@ -5169,7 +5167,13 @@ func (p *Platform) buildReplyMessageReqBodyWithUUID(rc replyContext, msgType, co
 	return body.Build()
 }
 
+// Some engine replies run inline during inbound delivery. Bound JSON message
+// requests so an unresponsive connection cannot hold the session's queue.
+const messageSendTimeout = 30 * time.Second
+
 func (p *Platform) replyMessage(ctx context.Context, rc replyContext, msgType, content string) error {
+	ctx, cancel := context.WithTimeout(ctx, messageSendTimeout)
+	defer cancel()
 	// One idempotency key for every attempt of this send. Feishu dedupes on
 	// Uuid, so a transient retry (or a caller re-send that reuses the same
 	// logical send) does not post a duplicate when an earlier attempt already
@@ -5214,6 +5218,8 @@ func createMessageReceiveIDType(receiveIDType string) string {
 }
 
 func (p *Platform) createMessage(ctx context.Context, chatID, receiveIDType, msgType, content, op string) error {
+	ctx, cancel := context.WithTimeout(ctx, messageSendTimeout)
+	defer cancel()
 	req := larkim.NewCreateMessageReqBuilder().
 		ReceiveIdType(createMessageReceiveIDType(receiveIDType)).
 		Body(larkim.NewCreateMessageReqBodyBuilder().
@@ -6516,6 +6522,7 @@ func (p *Platform) updateCardEntity(ctx context.Context, h *feishuPreviewHandle,
 }
 
 func (p *Platform) Stop() error {
+	p.inboundOrder.stop()
 	p.mu.Lock()
 	p.lifecycleStopping = true
 	p.mu.Unlock()
@@ -6763,7 +6770,7 @@ func (p *Platform) parsePostBody(raw string) *postLang {
 	return &lang
 }
 
-func (p *Platform) extractPostParts(messageID string, post *postLang, mentions ...*larkim.MentionEvent) ([]string, []core.ImageAttachment) {
+func (p *Platform) extractPostParts(ctx context.Context, messageID string, post *postLang, mentions ...*larkim.MentionEvent) ([]string, []core.ImageAttachment) {
 	var textParts []string
 	var images []core.ImageAttachment
 	if post.Title != "" {
@@ -6805,7 +6812,7 @@ func (p *Platform) extractPostParts(messageID string, post *postLang, mentions .
 				}
 			case "img":
 				if elem.ImageKey != "" {
-					imgData, mimeType, err := p.downloadImage(messageID, elem.ImageKey)
+					imgData, mimeType, err := p.downloadImage(ctx, messageID, elem.ImageKey)
 					if err != nil {
 						slog.Error(p.tag()+": download post image failed", "error", err, "key", elem.ImageKey)
 						continue

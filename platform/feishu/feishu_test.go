@@ -993,7 +993,7 @@ func TestExtractPostParts_TextOnly(t *testing.T) {
 			},
 		},
 	}
-	texts, images := p.extractPostParts("", post)
+	texts, images := p.extractPostParts(t.Context(), "", post)
 	if len(texts) != 4 {
 		t.Fatalf("expected 4 text parts, got %d", len(texts))
 	}
@@ -1018,7 +1018,7 @@ func TestExtractPostParts_WithLink(t *testing.T) {
 			},
 		},
 	}
-	texts, _ := p.extractPostParts("", post)
+	texts, _ := p.extractPostParts(t.Context(), "", post)
 	if len(texts) != 2 {
 		t.Fatalf("expected 2 text parts, got %d", len(texts))
 	}
@@ -1030,7 +1030,7 @@ func TestExtractPostParts_WithLink(t *testing.T) {
 func TestExtractPostParts_EmptyContent(t *testing.T) {
 	p := &Platform{}
 	post := &postLang{}
-	texts, images := p.extractPostParts("", post)
+	texts, images := p.extractPostParts(t.Context(), "", post)
 	if len(texts) != 0 || len(images) != 0 {
 		t.Errorf("expected empty results, got texts=%d images=%d", len(texts), len(images))
 	}
@@ -1045,7 +1045,7 @@ func TestExtractPostParts_NoTitle(t *testing.T) {
 			},
 		},
 	}
-	texts, _ := p.extractPostParts("", post)
+	texts, _ := p.extractPostParts(t.Context(), "", post)
 	if len(texts) != 1 || texts[0] != "只有正文" {
 		t.Errorf("unexpected texts: %v", texts)
 	}
@@ -1065,7 +1065,7 @@ func TestExtractPostParts_AtMention(t *testing.T) {
 			},
 		},
 	}
-	texts, _ := p.extractPostParts("", post)
+	texts, _ := p.extractPostParts(t.Context(), "", post)
 	joined := strings.Join(texts, "")
 	want := "hi @Alice and @all but not "
 	if joined != want {
@@ -1080,7 +1080,7 @@ func TestExtractPostParts_Markdown(t *testing.T) {
 			{{Tag: "markdown", Text: "**bold**"}},
 		},
 	}
-	texts, _ := p.extractPostParts("", post)
+	texts, _ := p.extractPostParts(t.Context(), "", post)
 	if len(texts) != 1 || texts[0] != "**bold**" {
 		t.Errorf("unexpected texts: %v", texts)
 	}
@@ -1089,7 +1089,7 @@ func TestExtractPostParts_Markdown(t *testing.T) {
 func TestParsePostContent_FlatFormat(t *testing.T) {
 	p := &Platform{}
 	raw := `{"title":"test","content":[[{"tag":"text","text":"hello"}]]}`
-	texts, _ := p.extractPostParts("", mustParsePost(t, p, raw))
+	texts, _ := p.extractPostParts(t.Context(), "", mustParsePost(t, p, raw))
 	if len(texts) != 2 || texts[0] != "test" || texts[1] != "hello" {
 		t.Errorf("unexpected result: %v", texts)
 	}
@@ -1098,7 +1098,7 @@ func TestParsePostContent_FlatFormat(t *testing.T) {
 func TestParsePostContent_LangKeyedFormat(t *testing.T) {
 	p := &Platform{}
 	raw := `{"zh_cn":{"title":"标题","content":[[{"tag":"text","text":"内容"}]]}}`
-	texts, _ := p.extractPostParts("", mustParsePost(t, p, raw))
+	texts, _ := p.extractPostParts(t.Context(), "", mustParsePost(t, p, raw))
 	if len(texts) != 2 || texts[0] != "标题" || texts[1] != "内容" {
 		t.Errorf("unexpected result: %v", texts)
 	}
