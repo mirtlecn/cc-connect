@@ -132,6 +132,11 @@ func TestDeadSessionQueuedMessageRestartsOnce(t *testing.T) {
 	if len(sends) != 1 || !strings.Contains(sends[0], "recent context\nsecond") {
 		t.Fatalf("fresh session sends = %v, want second with its loaded context exactly once", sends)
 	}
+	if history := session.GetHistory(0); len(history) != 2 ||
+		history[0].Role != "user" || history[0].Content != "recent context\nsecond" ||
+		history[1].Role != "assistant" || history[1].Content != "answer" {
+		t.Fatalf("session history = %v, want one enriched user entry then the answer", history)
+	}
 	e.interactiveMu.Lock()
 	current := e.interactiveStates[key]
 	e.interactiveMu.Unlock()
@@ -140,6 +145,35 @@ func TestDeadSessionQueuedMessageRestartsOnce(t *testing.T) {
 	}
 	if sent := p.getSent(); len(sent) != 2 || sent[0] != "reply -> "+e.i18n.T(MsgMessageQueued) || sent[1] != "source cc subscriber -> answer" {
 		t.Fatalf("platform sends = %v, want one queue notice then answer with the original trigger routing", sent)
+	}
+}
+
+func TestRetiredSessionDrainLeavesReplacementQueueIntact(t *testing.T) {
+	p := &stubPlatformEngine{n: "test"}
+	agent := &stubAgent{}
+	e := NewEngine("test", agent, []Platform{p}, "", LangEnglish)
+	t.Cleanup(e.cancel)
+	key := "test:retired-drain"
+	retired := e.sessions.GetOrCreateActive(key)
+	lockGen, locked := retired.TryLock()
+	if !locked {
+		t.Fatal("old session unexpectedly busy")
+	}
+	e.sessions.NewSession(key, "")
+	e.ensureInteractiveStateForQueueing(key, p, "new-reply")
+	msg := &Message{SessionKey: key, MessageID: "new-message", ReplyCtx: "new-reply"}
+	if !e.queueMessageForBusySession(p, msg, key) {
+		t.Fatal("new session rejected the queued message")
+	}
+	e.drainOrphanedQueue(retired, e.sessions, key, agent, "", lockGen)
+
+	e.interactiveMu.Lock()
+	state := e.interactiveStates[key]
+	e.interactiveMu.Unlock()
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if len(state.pendingMessages) != 1 || state.pendingMessages[0].messageID != msg.MessageID {
+		t.Fatalf("retired session consumed the replacement queue: %+v", state.pendingMessages)
 	}
 }
 
@@ -164,7 +198,7 @@ func TestDeadForegroundDrainsQueuedMessageAfterError(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		e.processInteractiveMessageWith(p, &Message{SessionKey: key, Platform: "test", Content: "first", MessageID: "first"},
-			session, agent, e.sessions, key, "", key, gen)
+			session, agent, e.sessions, key, "", key, key, gen)
 		close(done)
 	}()
 	deadline := time.After(5 * time.Second)
@@ -244,7 +278,7 @@ func TestQueuedTurnOwnsEventsUntilDrainCompletes(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		e.processInteractiveMessageWith(p, &Message{SessionKey: key, Platform: "test", Content: "first", MessageID: "first"},
-			session, agent, e.sessions, key, "", key, gen)
+			session, agent, e.sessions, key, "", key, key, gen)
 		close(done)
 	}()
 	waitSends := func(want int) {
@@ -360,28 +394,26 @@ func TestExplicitCleanupDropsQueuedMessages(t *testing.T) {
 	}
 }
 
-// TestCmdNewNilSnapshotCleansConcurrentState forces the /new interleaving
-// where it observes no state, then a concurrent message starts a session
-// before /new performs cleanup. The new process must not survive the reset.
-func TestCmdNewNilSnapshotCleansConcurrentState(t *testing.T) {
+// A startup holding interactiveMu installs its process before /new can
+// switch sessions. The reset must close that process.
+func TestCmdNewClosesStateInstalledBeforeReset(t *testing.T) {
 	e := newTestEngine()
+	defer e.cancel()
+	p := &stubPlatformEngine{n: "test"}
 	key := "test:new-start-race"
-	e.interactiveMu.Lock()
-	observed := e.interactiveStates[key]
-	e.interactiveMu.Unlock()
-	if observed != nil {
-		t.Fatal("expected an empty initial state")
-	}
 	backend := newControllableSession("concurrent-start")
 	started := make(chan struct{})
+	done := make(chan struct{})
+	e.interactiveMu.Lock()
 	go func() {
-		e.interactiveMu.Lock()
-		e.interactiveStates[key] = &interactiveState{agentSession: backend}
-		e.interactiveMu.Unlock()
 		close(started)
+		e.cmdNew(p, &Message{SessionKey: key}, nil)
+		close(done)
 	}()
 	<-started
-	e.cleanupInteractiveStateForNew(key, observed)
+	e.interactiveStates[key] = &interactiveState{agentSession: backend, platform: p}
+	e.interactiveMu.Unlock()
+	<-done
 	select {
 	case <-backend.closed:
 	default:

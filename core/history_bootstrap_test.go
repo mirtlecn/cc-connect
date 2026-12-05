@@ -37,8 +37,8 @@ func TestCUJ_B10_AgentSwitchBootstrapsHistory(t *testing.T) {
 		return session.HistoryBootstrappedAgentType == env.agent.Name()
 	})
 	env.userSends("alice", "another request")
-	env.waitFor("second switched turn", 2*time.Second, func() bool {
-		return len(firstSession.getSentPrompts()) >= 2
+	env.waitFor("second switched turn to complete", 2*time.Second, func() bool {
+		return len(firstSession.getSentPrompts()) >= 2 && !session.Busy()
 	})
 	if second := firstSession.getSentPrompts()[1]; strings.Contains(second, "prior conversation") {
 		t.Fatalf("history injected again into same native conversation: %q", second)

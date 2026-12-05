@@ -204,7 +204,9 @@ func withTriggerCardResult(ctx context.Context, cardJSON string) (string, error)
 		return cardJSON, nil
 	}
 	var card map[string]any
-	if err := json.Unmarshal([]byte(cardJSON), &card); err != nil {
+	decoder := json.NewDecoder(strings.NewReader(cardJSON))
+	decoder.UseNumber()
+	if err := decoder.Decode(&card); err != nil {
 		return "", fmt.Errorf("feishu: decode trigger result card: %w", err)
 	}
 	body, ok := card["body"].(map[string]any)
