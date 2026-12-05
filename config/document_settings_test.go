@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -142,8 +143,14 @@ func TestSaveGlobalSettingsFallbackBacksUpOriginal(t *testing.T) {
 	if string(backup) != original {
 		t.Fatal("fallback backup does not contain the exact original document")
 	}
-	if info, err := os.Stat(path + ".bak"); err != nil || info.Mode().Perm() != 0600 {
-		t.Fatalf("backup permissions: info=%v err=%v", info, err)
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(path + ".bak")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode := info.Mode().Perm(); mode != 0o600 {
+			t.Fatalf("backup mode = %04o, want 0600", mode)
+		}
 	}
 	cfg := readConfigFixture(t, path)
 	if cfg.Language != language {
@@ -240,7 +247,12 @@ provider = "claude-only"
 func TestSaveGlobalSettingsKeepsConfigPermissions(t *testing.T) {
 	path := writeConfigFixture(t, preservedSettingsFixture)
 	patchConfigPath(t, path)
-	if err := os.Chmod(path, 0640); err != nil {
+	if err := os.Chmod(path, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	// Compare the mode the filesystem reports. On Windows Chmod only sets the read-only attribute.
+	before, err := os.Stat(path)
+	if err != nil {
 		t.Fatal(err)
 	}
 	language := "zh"
@@ -251,7 +263,7 @@ func TestSaveGlobalSettingsKeepsConfigPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0640 {
-		t.Fatalf("config mode = %04o, want 0640", info.Mode().Perm())
+	if got, want := info.Mode().Perm(), before.Mode().Perm(); got != want {
+		t.Fatalf("config mode = %04o, want %04o", got, want)
 	}
 }

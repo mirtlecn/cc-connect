@@ -71,7 +71,7 @@ func loadWorkspaceDependencies(configuredRoot string) (string, error) {
 	nodePaths := []string{filepath.Join(deps, "node", "bin", "node")}
 	pythonPaths := []string{filepath.Join(deps, "python", "bin", "python3"), filepath.Join(deps, "python", "bin", "python")}
 	if runtime.GOOS == "windows" {
-		nodePaths = []string{filepath.Join(deps, "node", "node.exe")}
+		nodePaths = []string{filepath.Join(deps, "node", "bin", "node.exe"), filepath.Join(deps, "node", "node.exe")}
 		pythonPaths = []string{filepath.Join(deps, "python", "python.exe")}
 	}
 	node, err := firstWorkspaceExecutable(nodePaths...)
@@ -101,7 +101,7 @@ func loadWorkspaceDependencies(configuredRoot string) (string, error) {
 	gitPaths := []string{filepath.Join(fallbackBin, "git")}
 	pnpmPaths := []string{filepath.Join(fallbackBin, "pnpm")}
 	if runtime.GOOS == "windows" {
-		gitPaths = []string{filepath.Join(fallbackBin, "git.exe")}
+		gitPaths = []string{filepath.Join(deps, "native", "git", "cmd", "git.exe"), filepath.Join(fallbackBin, "git.exe")}
 		pnpmPaths = []string{filepath.Join(fallbackBin, "pnpm.cmd"), filepath.Join(fallbackBin, "pnpm.exe")}
 	}
 	git, err := firstWorkspaceExecutable(gitPaths...)

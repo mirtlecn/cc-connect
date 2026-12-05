@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -118,8 +119,25 @@ func workspaceMatches(raw, dir string) bool {
 		if err != nil || parsed.Scheme != "file" {
 			continue
 		}
-		if filepath.Clean(parsed.Path) == dir {
+		path := parsed.Path
+		if runtime.GOOS == "windows" {
+			// file:///C:/work uses a leading slash before the drive letter.
+			if parsed.Host != "" && !strings.EqualFold(parsed.Host, "localhost") {
+				path = "//" + parsed.Host + path
+			} else if strings.HasPrefix(path, "/") && filepath.VolumeName(filepath.FromSlash(path[1:])) != "" {
+				path = path[1:]
+			}
+		}
+		path = filepath.Clean(filepath.FromSlash(path))
+		if path == dir {
 			return true
+		}
+		if runtime.GOOS == "windows" {
+			// Compare volume names case-insensitively. Directory names can be case-sensitive.
+			pathVolume, dirVolume := filepath.VolumeName(path), filepath.VolumeName(dir)
+			if strings.EqualFold(pathVolume, dirVolume) && path[len(pathVolume):] == dir[len(dirVolume):] {
+				return true
+			}
 		}
 	}
 	return false

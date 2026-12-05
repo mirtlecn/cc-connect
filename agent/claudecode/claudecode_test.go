@@ -560,6 +560,18 @@ func TestFindProjectDir_ICloudPath(t *testing.T) {
 	}
 }
 
+func TestFindProjectDir_WindowsPathWithPunctuation(t *testing.T) {
+	home := t.TempDir()
+	projectDir := filepath.Join(home, "projects", "C--Users-me-Work-Directory-project-name")
+	if err := os.MkdirAll(projectDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	workDir := `c:\Users\me\Work.Directory\old\..\project@name\`
+	if got := findProjectDir(home, workDir); got != projectDir {
+		t.Fatalf("findProjectDir(%q, %q) = %q, want %q", home, workDir, got, projectDir)
+	}
+}
+
 func TestSnapshotCLIPath(t *testing.T) {
 	cases := []struct {
 		name      string

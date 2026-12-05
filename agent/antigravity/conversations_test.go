@@ -3,8 +3,12 @@ package antigravity
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -34,16 +38,19 @@ func writeAgyIndex(t *testing.T, cliDir string, rows [][]any) {
 
 func TestListAgyConversations(t *testing.T) {
 	cliDir := t.TempDir()
+	workDir := filepath.Join(t.TempDir(), "project #1")
+	workspace := agyWorkspaceURIs(t, workDir)
+	otherWorkspace := agyWorkspaceURIs(t, t.TempDir())
 	writeAgyIndex(t, cliDir, [][]any{
-		{"older", "First chat", "", 2, "2026-10-29 00:54:09.759877104+00:00", `["file:///work/proj"]`, ""},
-		{"newer", "", "preview text", 14, "2026-10-29 03:15:22.851718509+00:00", `["file:///work/proj"]`, ""},
-		{"other-dir", "Elsewhere", "", 2, "2026-10-29 03:43:24+00:00", `["file:///tmp"]`, ""},
-		{"child", "Subagent", "", 1, "2026-10-29 03:50:00+00:00", `["file:///work/proj"]`, "newer"},
-		{"deleted", "Gone", "", 1, "2026-10-29 03:55:00+00:00", `["file:///work/proj"]`, ""},
+		{"older", "First chat", "", 2, "2026-10-29 00:54:09.759877104+00:00", workspace, ""},
+		{"newer", "", "preview text", 14, "2026-10-29 03:15:22.851718509+00:00", workspace, ""},
+		{"other-dir", "Elsewhere", "", 2, "2026-10-29 03:43:24+00:00", otherWorkspace, ""},
+		{"child", "Subagent", "", 1, "2026-10-29 03:50:00+00:00", workspace, "newer"},
+		{"deleted", "Gone", "", 1, "2026-10-29 03:55:00+00:00", workspace, ""},
 	})
 	_ = os.Remove(filepath.Join(cliDir, "conversations", "deleted.db"))
 
-	sessions, found, err := listAgyConversations(cliDir, "/work/proj/")
+	sessions, found, err := listAgyConversations(cliDir, workDir+string(os.PathSeparator))
 	if err != nil || !found {
 		t.Fatalf("found=%v err=%v", found, err)
 	}
@@ -69,13 +76,35 @@ func TestListAgyConversations_NoIndex(t *testing.T) {
 	}
 }
 
+func TestWorkspaceMatchesWindowsFileURIs(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("requires Windows path semantics")
+	}
+	tests := []struct {
+		uri  string
+		path string
+		want bool
+	}{
+		{`["file:///c%3A/work/project%20%231"]`, `C:\work\project #1`, true},
+		{`["file://localhost/C:/work/project"]`, `C:\work\project`, true},
+		{`["file://server/share/project"]`, `\\server\share\project`, true},
+		{`["file:///D:/work/project"]`, `C:\work\project`, false},
+		{`["file:///C:/work/Project"]`, `C:\work\project`, false},
+		{`["file://other/share/project"]`, `\\server\share\project`, false},
+	}
+	for _, test := range tests {
+		if got := workspaceMatches(test.uri, test.path); got != test.want {
+			t.Errorf("workspaceMatches(%q, %q) = %v, want %v", test.uri, test.path, got, test.want)
+		}
+	}
+}
+
 func TestAgentListAndDeleteUseConversationStore(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+	home := isolateAgyHome(t)
 	workDir := t.TempDir()
 	cliDir := filepath.Join(home, ".gemini", "antigravity-cli")
 	writeAgyIndex(t, cliDir, [][]any{
-		{"conv-1", "hello", "", 2, "2026-10-29 03:15:22+00:00", `["file://` + workDir + `"]`, ""},
+		{"conv-1", "hello", "", 2, "2026-10-29 03:15:22+00:00", agyWorkspaceURIs(t, workDir), ""},
 	})
 
 	a := &Agent{workDir: workDir, activeIdx: -1}
@@ -97,8 +126,7 @@ func TestAgentListAndDeleteUseConversationStore(t *testing.T) {
 func TestDetectNewAgyConversation(t *testing.T) {
 	newDir := func(t *testing.T) string {
 		t.Helper()
-		home := t.TempDir()
-		t.Setenv("HOME", home)
+		home := isolateAgyHome(t)
 		dir := filepath.Join(home, ".gemini", "antigravity-cli", "conversations")
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
@@ -172,4 +200,18 @@ func TestDetectNewAgyConversation(t *testing.T) {
 			t.Fatalf("detectNewAgyConversation = %q (%q), want none", got, reason)
 		}
 	})
+}
+
+func agyWorkspaceURIs(t *testing.T, path string) string {
+	t.Helper()
+	path = filepath.ToSlash(path)
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	uri := url.URL{Scheme: "file", Path: path}
+	encoded, err := json.Marshal([]string{uri.String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(encoded)
 }

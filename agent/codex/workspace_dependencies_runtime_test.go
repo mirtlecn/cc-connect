@@ -22,6 +22,28 @@ func TestLoadWorkspaceDependencies_RuntimeLayout(t *testing.T) {
 	}
 }
 
+func TestLoadWorkspaceDependencies_WindowsDesktopRuntimeLayout(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("requires the Windows desktop runtime layout")
+	}
+	paths := []string{
+		"dependencies/node/bin/node.exe",
+		"dependencies/python/python.exe",
+		"dependencies/native/git/cmd/git.exe",
+		"dependencies/bin/fallback/pnpm.cmd",
+	}
+	root := writeTestWorkspaceDependenciesRuntimeWithExecutables(t, paths)
+	content, err := loadWorkspaceDependencies(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range paths {
+		if !strings.Contains(content, filepath.Join(root, filepath.FromSlash(path))) {
+			t.Errorf("response missing executable path %q", path)
+		}
+	}
+}
+
 func TestLoadWorkspaceDependencies_RejectsIncorrectPathTypes(t *testing.T) {
 	paths := testWorkspaceExecutablePaths()
 	tests := []struct {
@@ -126,8 +148,13 @@ func TestLoadWorkspaceDependencies_RealRuntime(t *testing.T) {
 
 func writeTestWorkspaceDependenciesRuntime(t *testing.T) string {
 	t.Helper()
+	return writeTestWorkspaceDependenciesRuntimeWithExecutables(t, testWorkspaceExecutablePaths())
+}
+
+func writeTestWorkspaceDependenciesRuntimeWithExecutables(t *testing.T, paths []string) string {
+	t.Helper()
 	root := t.TempDir()
-	for _, rel := range append(testWorkspaceExecutablePaths(), "dependencies/node/node_modules/@oai/artifact-tool/package.json", "dependencies/bin/override/.keep") {
+	for _, rel := range append(paths, "dependencies/node/node_modules/@oai/artifact-tool/package.json", "dependencies/bin/override/.keep") {
 		path := filepath.Join(root, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)

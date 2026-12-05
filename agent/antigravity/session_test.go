@@ -61,7 +61,7 @@ func TestNormalizeMode(t *testing.T) {
 }
 
 func TestSession_ContinueSessionTreatedAsFresh(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateAgyHome(t)
 
 	s, err := newAntigravitySession(context.Background(), "echo", nil, "/tmp", "", "", "default", core.ContinueSession, nil, 0)
 	if err != nil {
@@ -306,7 +306,7 @@ func TestStreamJSONResult(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			t.Setenv("HOME", t.TempDir())
+			home := isolateAgyHome(t)
 			argsPath := filepath.Join(t.TempDir(), "args")
 			extraEnv := []string{
 				"GO_WANT_ANTIGRAVITY_STREAM_HELPER=1",
@@ -321,7 +321,7 @@ func TestStreamJSONResult(t *testing.T) {
 			}
 			workDir := t.TempDir()
 			if test.recoverID {
-				chatFile := filepath.Join(os.Getenv("HOME"), ".gemini", "tmp", antigravityProjectSlug(workDir), "chats", "session-recovered.jsonl")
+				chatFile := filepath.Join(home, ".gemini", "tmp", antigravityProjectSlug(workDir), "chats", "session-recovered.jsonl")
 				extraEnv = append(extraEnv, "CC_ANTIGRAVITY_CHAT_FILE="+chatFile)
 			}
 			session, err := newAntigravitySession(context.Background(), os.Args[0], []string{"-test.run=^TestStreamJSONResult$", "--"}, workDir, "", "", "yolo", "", extraEnv, 5*time.Second)
@@ -457,7 +457,7 @@ streamComplete:
 }
 
 func TestDefaultModeCreatesPermissionBridge(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateAgyHome(t)
 
 	s, err := newAntigravitySession(context.Background(), "echo", nil, "/tmp", "", "", "default", "", nil, 0)
 	if err != nil {
@@ -476,7 +476,7 @@ func TestDefaultModeCreatesPermissionBridge(t *testing.T) {
 func TestNonDefaultModesDoNotCreatePermissionBridge(t *testing.T) {
 	for _, mode := range []string{"yolo", "plan"} {
 		t.Run(mode, func(t *testing.T) {
-			t.Setenv("HOME", t.TempDir())
+			isolateAgyHome(t)
 
 			s, err := newAntigravitySession(context.Background(), "echo", nil, "/tmp", "", "", mode, "", nil, 0)
 			if err != nil {
@@ -624,9 +624,7 @@ type agyFixture struct {
 
 func newAgyFixtureSession(t *testing.T, mode, resumeID string, fixture agyFixture) *antigravitySession {
 	t.Helper()
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
+	isolateAgyHome(t)
 	bin, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -667,6 +665,14 @@ func TestAgyFixtureProcess(t *testing.T) {
 	os.Exit(fixture.ExitCode)
 }
 
+func isolateAgyHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	return home
+}
+
 func contains(xs []string, want string) bool {
 	for _, x := range xs {
 		if strings.TrimSpace(x) == want {
@@ -705,7 +711,7 @@ func TestAntigravitySession_RemembersStreamConversationID(t *testing.T) {
 		os.Exit(0)
 	}
 
-	t.Setenv("HOME", t.TempDir())
+	isolateAgyHome(t)
 	argsPath := filepath.Join(t.TempDir(), "args")
 	s, err := newAntigravitySession(context.Background(), os.Args[0],
 		[]string{"-test.run=TestAntigravitySession_RemembersStreamConversationID", "--"},

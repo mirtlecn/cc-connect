@@ -234,9 +234,10 @@ wait:
 func TestOpencodeRunEnvSetsPWDToWorkDir(t *testing.T) {
 	t.Setenv("PWD", "/cc-connect/cwd")
 
-	env := opencodeRunEnv("/repo", []string{"FOO=bar", "PWD=/from/extra"})
-	if got := envValues(env, "PWD"); !reflect.DeepEqual(got, []string{"/repo"}) {
-		t.Fatalf("PWD = %q, want [\"/repo\"]", got)
+	workDir := t.TempDir()
+	env := opencodeRunEnv(workDir, []string{"FOO=bar", "PWD=/from/extra"})
+	if got, want := envValues(env, "PWD"), []string{workDir}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("PWD = %q, want %q", got, want)
 	}
 	if got := envValues(env, "FOO"); !reflect.DeepEqual(got, []string{"bar"}) {
 		t.Fatalf("FOO = %q, want [\"bar\"]", got)
