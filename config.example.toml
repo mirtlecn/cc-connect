@@ -1235,6 +1235,10 @@ type = "feishu"
 [projects.platforms.options]
 app_id = "your-feishu-app-id"
 app_secret = "your-feishu-app-secret"
+# Applies under any platform's options. Omit to use the built-in first-turn guidance.
+# 适用于任意渠道的 options。不配置时使用内置的首轮提示。
+# session_prompt = "Keep answers readable on mobile."  # Appends to the default / 追加到默认提示
+# session_prompt = ""  # Disables channel session guidance / 关闭渠道提示
 # domain = "https://open.feishu.cn"  # Optional runtime API/WebSocket base URL override / 可选：运行时 API/WebSocket 域名覆盖
 # enable_feishu_card = true  # Enable Feishu interactive cards (default: true); set false to force plain-text replies
 #                              # 启用飞书交互式卡片（默认 true）；设为 false 时强制回退纯文本回复

@@ -197,7 +197,7 @@ func TestMessageTriggerIsolatesPrivateChatsAndGroups(t *testing.T) {
 		agent.mu.Lock()
 		prompts := agent.sessions[len(agent.sessions)-1].getSentPrompts()
 		agent.mu.Unlock()
-		if !slices.Equal(prompts, []string{tc.wantPrompt}) {
+		if len(prompts) != 1 || !strings.HasSuffix(prompts[0], "\n\n---\n\n"+tc.wantPrompt) {
 			t.Fatalf("%s prompt = %q, want %q", tc.id, prompts, tc.wantPrompt)
 		}
 	}
@@ -298,7 +298,7 @@ func TestMessageTriggerAgentExpandsCapturesAndSourceBody(t *testing.T) {
 	prompts := agent.sessions[0].getSentPrompts()
 	agent.mu.Unlock()
 	want := fmt.Sprintf("First: <%s>\nSecond: <%s>\nTenth: <%s>\nSource: <%s>\n\nquoted context\nplatform-enriched text", first, second, tenth, body)
-	if !slices.Equal(prompts, []string{want}) {
+	if len(prompts) != 1 || !strings.HasSuffix(prompts[0], "\n\n---\n\n"+want) {
 		t.Fatalf("agent prompt = %q, want %q", prompts, want)
 	}
 }

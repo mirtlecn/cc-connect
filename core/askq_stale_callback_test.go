@@ -107,8 +107,9 @@ func TestCUJ_C7_StaleAskQuestionClickNotSentToAgent(t *testing.T) {
 	env.waitFor("turn result", 3*time.Second, func() bool { return env.sentContains("task done") })
 	send("next task")
 	env.waitFor("next task sent", 3*time.Second, func() bool { return len(session.prompts()) >= 2 })
-	if got, want := fmt.Sprint(session.prompts()), fmt.Sprint([]string{"do the task", "next task"}); got != want {
-		t.Fatalf("prompts sent to agent = %s, want %s", got, want)
+	prompts := session.prompts()
+	if len(prompts) != 2 || !strings.HasSuffix(prompts[0], "\n\n---\n\ndo the task") || prompts[1] != "next task" {
+		t.Fatalf("prompts sent to agent = %q, want only the original task and next task", prompts)
 	}
 	if n := session.answerCount(); n != 1 {
 		t.Fatalf("AskUserQuestion answers sent = %d, want 1", n)

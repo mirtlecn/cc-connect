@@ -135,5 +135,18 @@ func projectSettingsEdits(original []byte, cfg *Config, index int, u ProjectSett
 			}
 		}
 	}
+	if len(u.PlatformSessionPrompts) != 0 {
+		for i, platform := range project.Platforms {
+			before, hadPrompt := old.Platforms[i].Options[platformSessionPromptOption]
+			after, hasPrompt := platform.Options[platformSessionPromptOption]
+			text, isString := after.(string)
+			switch {
+			case isString && before != text:
+				edits = append(edits, settingEdit("projects.platforms.options", index, i, platformSessionPromptOption, text))
+			case !hasPrompt && hadPrompt:
+				edits = append(edits, deleteSetting("projects.platforms.options", index, i, platformSessionPromptOption))
+			}
+		}
+	}
 	return edits, nil
 }

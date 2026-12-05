@@ -646,7 +646,7 @@ type CodexProviderConfig struct {
 
 type PlatformConfig struct {
 	Type    string         `toml:"type"`
-	Options map[string]any `toml:"options"`
+	Options map[string]any `toml:"options" env:"-"`
 }
 
 // AliasConfig maps a trigger string to a command (e.g. "帮助" → "/help").
@@ -740,6 +740,16 @@ var envPlaceholderPattern = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 
 func resolveEnvInConfig(cfg *Config) {
 	resolveEnvValue(reflect.ValueOf(cfg))
+	for _, project := range cfg.Projects {
+		for _, platform := range project.Platforms {
+			for key, value := range platform.Options {
+				// Prompt text is sent to an agent. Keep placeholders literal.
+				if key != platformSessionPromptOption && value != nil {
+					platform.Options[key] = resolveEnvClone(reflect.ValueOf(value)).Interface()
+				}
+			}
+		}
+	}
 }
 
 // expandHomeInConfig expands a leading ~ / ~/ in path-like agent options
@@ -1157,6 +1167,9 @@ func (c *Config) validateInternal(permissive bool) error {
 			if p.Type == "" {
 				return fmt.Errorf("config: %s.platforms[%d].type is required", prefix, j)
 			}
+		}
+		if err := proj.validatePlatformSessionPrompts(prefix); err != nil {
+			return err
 		}
 		if proj.MessageTriggers != nil {
 			rules, err := proj.normalizeMessageTriggers(proj.MessageTriggers, model)
@@ -3523,17 +3536,18 @@ func extractLineComment(line string) string {
 
 // ProjectSettingsUpdate carries optional field updates for SaveProjectSettings.
 type ProjectSettingsUpdate struct {
-	Language             *string
-	AdminFrom            *string
-	DisabledCommands     []string
-	WorkDir              *string
-	Mode                 *string
-	AgentType            *string
-	ShowContextIndicator *bool
-	ShowWorkdirIndicator *bool
-	ReplyFooter          *bool
-	InjectSender         *bool
-	PlatformAllowFrom    map[string]string
+	Language               *string
+	AdminFrom              *string
+	DisabledCommands       []string
+	WorkDir                *string
+	Mode                   *string
+	AgentType              *string
+	ShowContextIndicator   *bool
+	ShowWorkdirIndicator   *bool
+	ReplyFooter            *bool
+	InjectSender           *bool
+	PlatformAllowFrom      map[string]string
+	PlatformSessionPrompts map[string]*string
 	// WorkspaceMode and WorkspaceBaseDir control the project-level
 	// multi-workspace feature (ProjectConfig.Mode/BaseDir), distinct from
 	// Mode above (which is the agent permission mode, e.g. yolo/plan).
@@ -3692,6 +3706,9 @@ func SaveProjectSettings(projectName string, update ProjectSettingsUpdate) error
 				proj.Platforms[j].Options["allow_from"] = strings.TrimSpace(af)
 			}
 		}
+		if err := applyPlatformSessionPromptSettings(proj, update.PlatformSessionPrompts); err != nil {
+			return err
+		}
 		edits, err := projectSettingsEdits(data, cfg, i, update)
 		if err != nil {
 			return err
@@ -3751,6 +3768,9 @@ func GetProjectConfigDetails(projectName string) map[string]any {
 			if plat.Options != nil {
 				if af, ok := plat.Options["allow_from"].(string); ok {
 					pc["allow_from"] = af
+				}
+				if prompt, ok := plat.Options[platformSessionPromptOption].(string); ok {
+					pc[platformSessionPromptOption] = prompt
 				}
 			}
 			platConfigs[j] = pc
@@ -3828,7 +3848,11 @@ func AddPlatformToProject(projectName string, platform PlatformConfig, workDir, 
 	}
 	for i := range cfg.Projects {
 		if cfg.Projects[i].Name == projectName {
-			cfg.Projects[i].Platforms = append(cfg.Projects[i].Platforms, platform)
+			project := &cfg.Projects[i]
+			project.Platforms = append(project.Platforms, platform)
+			if err := project.validatePlatformSessionPrompts(fmt.Sprintf("projects[%d]", i)); err != nil {
+				return err
+			}
 			block, err := serializePlatformBlock(platform)
 			if err != nil {
 				return err
@@ -3860,6 +3884,9 @@ func AddPlatformToProject(projectName string, platform PlatformConfig, workDir, 
 		Name:      projectName,
 		Agent:     agentCfg,
 		Platforms: []PlatformConfig{platform},
+	}
+	if err := project.validatePlatformSessionPrompts(fmt.Sprintf("projects[%d]", len(cfg.Projects))); err != nil {
+		return err
 	}
 	cfg.Projects = append(cfg.Projects, project)
 	block, err := serializeProjectBlock(project)

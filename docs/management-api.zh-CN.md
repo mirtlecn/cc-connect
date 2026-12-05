@@ -410,6 +410,8 @@ GET /api/v1/status?token=mgmt-secret
 
 多工作区项目由会话的工作区绑定决定工作目录。保存此类项目的设置时会忽略 `work_dir`。
 
+`platform_session_prompts` 按项目的渠道类型传入设置。非空字符串追加自定义提示，`""` 关闭提示，`null` 恢复内置默认提示。未提供的渠道保留原设置。保存成功后对新会话生效。通过项目 GET 响应中的 `platform_configs[].session_prompt` 回读，字段省略表示使用默认提示。
+
 **请求体：**
 
 ```json

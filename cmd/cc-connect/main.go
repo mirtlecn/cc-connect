@@ -380,6 +380,7 @@ func main() {
 		providerWiring := wireAgentProviders(agent, proj.Agent)
 
 		var platforms []core.Platform
+		platformPromptAliases := make(map[string]string)
 		for _, pc := range proj.Platforms {
 			opts := make(map[string]any, len(pc.Options)+2)
 			for k, v := range pc.Options {
@@ -393,6 +394,9 @@ func main() {
 				os.Exit(1)
 			}
 			platforms = append(platforms, p)
+			if p.Name() != pc.Type {
+				platformPromptAliases[p.Name()] = pc.Type
+			}
 		}
 
 		workDir, _ := proj.Agent.Options["work_dir"].(string)
@@ -420,6 +424,8 @@ func main() {
 
 		engine := core.NewEngine(proj.Name, agent, platforms, sessionFile, lang)
 		engine.SetMessageTriggers(proj.MessageTriggers, cfg.TriggerModel())
+		engine.SetPlatformSessionPromptAliases(platformPromptAliases)
+		engine.SetPlatformSessionPrompts(proj.PlatformSessionPrompts())
 		// Wire display settings including show_context_indicator and reply_footer
 		// Global [display] config can be overridden by project-level settings
 		mode, thinkingMessages, toolMessages, _, _, showCtx, showFooter, _ := config.EffectiveDisplay(cfg, &proj)
@@ -1204,19 +1210,20 @@ func main() {
 		mgmtSrv.SetRemoveProject(config.RemoveProject)
 		mgmtSrv.SetSaveProjectSettings(func(name string, u core.ProjectSettingsUpdate) error {
 			return config.SaveProjectSettings(name, config.ProjectSettingsUpdate{
-				Language:             u.Language,
-				AdminFrom:            u.AdminFrom,
-				DisabledCommands:     u.DisabledCommands,
-				WorkDir:              u.WorkDir,
-				Mode:                 u.Mode,
-				AgentType:            u.AgentType,
-				ShowContextIndicator: u.ShowContextIndicator,
-				ShowWorkdirIndicator: u.ShowWorkdirIndicator,
-				ReplyFooter:          u.ReplyFooter,
-				InjectSender:         u.InjectSender,
-				PlatformAllowFrom:    u.PlatformAllowFrom,
-				WorkspaceMode:        u.WorkspaceMode,
-				WorkspaceBaseDir:     u.WorkspaceBaseDir,
+				Language:               u.Language,
+				AdminFrom:              u.AdminFrom,
+				DisabledCommands:       u.DisabledCommands,
+				WorkDir:                u.WorkDir,
+				Mode:                   u.Mode,
+				AgentType:              u.AgentType,
+				ShowContextIndicator:   u.ShowContextIndicator,
+				ShowWorkdirIndicator:   u.ShowWorkdirIndicator,
+				ReplyFooter:            u.ReplyFooter,
+				InjectSender:           u.InjectSender,
+				PlatformAllowFrom:      u.PlatformAllowFrom,
+				PlatformSessionPrompts: u.PlatformSessionPrompts,
+				WorkspaceMode:          u.WorkspaceMode,
+				WorkspaceBaseDir:       u.WorkspaceBaseDir,
 			})
 		})
 		mgmtSrv.SetGetProjectConfig(config.GetProjectConfigDetails)
@@ -1848,6 +1855,16 @@ func applyHistoryBootstrapConfig(proj *config.ProjectConfig, engine *core.Engine
 // reloadConfig re-reads config.toml and applies hot-reloadable settings
 // (display, providers, commands) to the given engine.
 func reloadConfig(configPath, projName string, engine *core.Engine) (*core.ConfigReloadResult, error) {
+	var result *core.ConfigReloadResult
+	err := engine.WithPlatformSessionPromptConfig(func() error {
+		var reloadErr error
+		result, reloadErr = reloadConfigLocked(configPath, projName, engine)
+		return reloadErr
+	})
+	return result, err
+}
+
+func reloadConfigLocked(configPath, projName string, engine *core.Engine) (*core.ConfigReloadResult, error) {
 	cfg, err := config.Load(configPath)
 	if err != nil {
 		return nil, fmt.Errorf("reload config: %w", err)
@@ -1876,6 +1893,7 @@ func reloadConfig(configPath, projName string, engine *core.Engine) (*core.Confi
 	}); err != nil {
 		return nil, fmt.Errorf("reload message triggers: %w", err)
 	}
+	engine.SetPlatformSessionPrompts(proj.PlatformSessionPrompts())
 	engine.SetBusyMessageMode(cfg.Queue.BusyMessageMode)
 
 	// Reload display config (includes legacy quiet → display mapping)

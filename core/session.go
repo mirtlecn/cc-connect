@@ -65,6 +65,9 @@ type Session struct {
 	busy      bool       `json:"-"`
 	busySince time.Time  `json:"-"` // custom 2026-09-12: when the busy lock was acquired (stale-lock self-heal)
 	lockGen   uint64     `json:"-"` // custom 2026-09-12: lock generation, invalidates late unlocks after BreakStaleLock
+	// Retained across live process recovery when the first request was rejected.
+	// A conversation restored from disk has no pending prompt.
+	pendingChannelPrompt *string
 }
 
 // TryLock acquires the busy lock for a new turn. It returns a generation

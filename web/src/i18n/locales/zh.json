@@ -81,6 +81,20 @@
     "workspaceSuggestions": "base_dir 中未绑定的目录：",
     "workspaceBind": "绑定"
   },
+  "sessionPrompts": {
+    "title": "渠道提示词",
+    "hint": "设置 Agent 在新会话的首条请求中收到的渠道说明。",
+    "mode": "提示词模式",
+    "default": "使用默认",
+    "append": "追加内容",
+    "disabled": "关闭",
+    "content": "追加的提示词",
+    "required": "请输入要追加的内容。",
+    "duplicate": "同一项目有多个此类渠道，统一使用默认提示词。",
+    "save": "保存渠道提示词",
+    "saved": "已保存，将应用于新会话。",
+    "error": "渠道提示词保存失败。{{error}}"
+  },
   "messageTriggers": {
     "order": "规则按列表从下往上匹配，只执行第一条命中的规则。",
     "empty": "暂无触发规则。",

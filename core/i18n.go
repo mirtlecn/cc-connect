@@ -710,6 +710,11 @@ const (
 	MsgWsInitLocalPathsDisabled MsgKey = "ws_init_local_paths_disabled"
 	MsgBackgroundAutoDenied     MsgKey = "background_auto_denied"
 
+	MsgSessionDeliveryPrompt      MsgKey = "session_delivery_prompt"
+	MsgSessionFileCapability      MsgKey = "session_file_capability"
+	MsgSessionImageCapability     MsgKey = "session_image_capability"
+	MsgSessionAttachmentsDisabled MsgKey = "session_attachments_disabled"
+
 	// Agent system-prompt tool sections (Issue #1655). These are appended
 	// to the agent's own system prompt by core/interfaces.go AgentSystemPromptForLang
 	// so that operators running cc-connect with language="zh" see the
@@ -4475,6 +4480,34 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "`/workspace init` 未啟用本機目錄目標。請使用 git 倉庫地址，或在此專案配置 `workspace_init_allow_local_paths = true`。",
 		LangJapanese:           "`/workspace init` ではローカルディレクトリ対象が無効です。git URL を使うか、このプロジェクトで `workspace_init_allow_local_paths = true` を有効にしてください。",
 		LangSpanish:            "Los destinos de directorio local están deshabilitados para `/workspace init`. Use una URL de git o habilite `workspace_init_allow_local_paths = true` para este proyecto.",
+	},
+	MsgSessionDeliveryPrompt: {
+		LangEnglish:            "You are speaking with the user through CC-Connect on %s. Your normal text replies are delivered to this conversation. The user cannot access files in your local environment. If the user asks to receive a file, image, or other artifact, find a delivery method available in this conversation and actually send the artifact here. Verify delivery succeeded before saying it was sent. If you cannot deliver it, explain what prevented delivery.",
+		LangChinese:            "你正在通过 CC-Connect 与用户在 %s 交谈。普通文字回复会发回当前聊天。用户看不到你运行环境里的文件。用户要求收到文件、图片或其他产物时，请查找当前会话可用的交付方式，把产物实际发回这个会话。确认发送成功后再告诉用户已发送。如果无法交付，请说明原因。",
+		LangTraditionalChinese: "你正在透過 CC-Connect 與使用者在 %s 交談。一般文字回覆會傳回目前的聊天室。使用者看不到你執行環境中的檔案。如果使用者要求收到檔案、圖片或其他成果，請找出目前對話可用的傳送方式，並將成果實際傳回這個對話。確認傳送成功後再告知使用者。如果無法交付，請說明原因。",
+		LangJapanese:           "CC-Connect 経由で %s のユーザーと会話しています。通常のテキスト返信はこの会話に届きます。ユーザーは実行環境にあるファイルにアクセスできません。ファイルや画像などの成果物を求められたら、この会話で使える方法を調べて、成果物を実際に送ってください。送信成功を確認してから、送信したことを伝えてください。送れない場合は理由を説明してください。",
+		LangSpanish:            "Estás hablando con el usuario a través de CC-Connect en %s. Tus respuestas de texto se entregan en esta conversación. El usuario no puede acceder a los archivos de tu entorno local. Si solicita un archivo, una imagen u otro resultado, busca un método de entrega disponible en esta conversación y envía el resultado aquí. Confirma la entrega antes de decir que lo enviaste. Si no puedes entregarlo, explica el motivo.",
+	},
+	MsgSessionFileCapability: {
+		LangEnglish:            "The bridge can deliver file attachments in this channel.",
+		LangChinese:            "桥接服务支持在这个渠道回传文件附件。",
+		LangTraditionalChinese: "橋接服務支援在這個管道傳回檔案附件。",
+		LangJapanese:           "このチャネルでは、ブリッジからファイルを添付できます。",
+		LangSpanish:            "El puente admite el envío de archivos adjuntos en este canal.",
+	},
+	MsgSessionImageCapability: {
+		LangEnglish:            "The bridge can deliver images in this channel.",
+		LangChinese:            "桥接服务支持在这个渠道回传图片。",
+		LangTraditionalChinese: "橋接服務支援在這個管道傳回圖片。",
+		LangJapanese:           "このチャネルでは、ブリッジから画像を送信できます。",
+		LangSpanish:            "El puente admite el envío de imágenes en este canal.",
+	},
+	MsgSessionAttachmentsDisabled: {
+		LangEnglish:            "File and image delivery through the bridge is disabled by configuration.",
+		LangChinese:            "配置已关闭桥接服务的文件和图片回传。",
+		LangTraditionalChinese: "設定已關閉橋接服務的檔案及圖片傳送。",
+		LangJapanese:           "設定により、ブリッジ経由のファイルと画像の送信は無効です。",
+		LangSpanish:            "La configuración desactiva el envío de archivos e imágenes a través del puente.",
 	},
 	MsgAgentSendToolPrompt: {
 		LangEnglish: `### Send generated images, files, or voice messages back to the user

@@ -54,6 +54,20 @@ func newVChartSendTestPlatform(t *testing.T, capture func(capturedMessageRequest
 		switch {
 		case r.URL.Path == "/open-apis/auth/v3/tenant_access_token/internal":
 			writeJSON(t, w, map[string]any{"code": 0, "expire": 7200, "tenant_access_token": "t"})
+		case r.Method == http.MethodPost && r.URL.Path == "/open-apis/im/v1/files":
+			file, _, err := r.FormFile("file")
+			if err != nil {
+				t.Errorf("read file upload: %v", err)
+				http.Error(w, "missing file", http.StatusBadRequest)
+				return
+			}
+			defer func() { _ = file.Close() }()
+			data, err := io.ReadAll(file)
+			name := r.FormValue("file_name")
+			if err != nil || name != "report.xlsx" || string(data) != "workbook fixture" {
+				t.Errorf("unexpected file upload: name %q, bytes %q, error %v", name, data, err)
+			}
+			writeJSON(t, w, map[string]any{"code": 0, "data": map[string]any{"file_key": "file_test_report"}})
 		case r.Method == http.MethodPost && (r.URL.Path == "/open-apis/im/v1/messages" ||
 			r.URL.Path == "/open-apis/im/v1/messages/om_source/reply"):
 			body, err := io.ReadAll(r.Body)
@@ -93,6 +107,68 @@ func assertRawVChartRequest(t *testing.T, req capturedMessageRequest) {
 	}
 	if req.Content != strings.TrimSpace(testVChartCardJSON) {
 		t.Fatalf("card content was rewritten\n got: %s\nwant: %s", req.Content, strings.TrimSpace(testVChartCardJSON))
+	}
+}
+
+func TestNativeChartSessionInstructionsRequireInteractiveCards(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		p, err := New(map[string]any{
+			"app_id": "cli_vchart_test", "app_secret": "secret", "enable_feishu_card": enabled,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		instructions, ok := p.(core.SessionInstructionProvider)
+		if ok != enabled {
+			t.Fatalf("cards enabled = %v, chart instructions available = %v", enabled, ok)
+		}
+		if ok && !strings.Contains(instructions.SessionInstructions(), "chart_spec") {
+			t.Fatal("session instructions do not describe native charts")
+		}
+	}
+}
+
+func TestNewFeishuConversationCanDeliverRequestedFile(t *testing.T) {
+	const request = "生成一个 Excel，把文件发回来"
+	const key = "feishu:oc_file:ou_alice"
+	requests := make(chan capturedMessageRequest, 4)
+	p, srv := newVChartSendTestPlatform(t, func(req capturedMessageRequest) { requests <- req })
+	t.Cleanup(srv.Close)
+	platform := &interactivePlatform{Platform: p}
+	p.self = platform
+	agent := &vchartTriggerAgent{card: "NO_REPLY", prompts: make(chan string, 1)}
+	engine := core.NewEngine("feishu-session-prompt", agent, []core.Platform{platform}, "", core.LangChinese)
+	t.Cleanup(func() {
+		if err := engine.Stop(); err != nil {
+			t.Error(err)
+		}
+	})
+	engine.SetSkipGit(true)
+	engine.SetDisplayConfig(core.DisplayCfg{Mode: "quiet"})
+	engine.SetStreamPreviewCfg(core.StreamPreviewCfg{})
+	engine.ReceiveMessage(platform, &core.Message{
+		Platform: "feishu", SessionKey: key, UserID: "ou_alice", MessageID: "om_source", Content: request,
+		ReplyCtx: replyContext{chatID: "oc_file", messageID: "om_source", sessionKey: key},
+	})
+	select {
+	case prompt := <-agent.prompts:
+		if !strings.Contains(prompt, "feishu") || !strings.Contains(prompt, "附件") || !strings.HasSuffix(prompt, request) {
+			t.Fatalf("first agent prompt lacks channel delivery guidance: %q", prompt)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Feishu message did not reach the agent")
+	}
+	if err := engine.SendToSessionWithAttachments(key, "", nil,
+		[]core.FileAttachment{{FileName: "report.xlsx", Data: []byte("workbook fixture")}}, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case sent := <-requests:
+		if sent.MsgType != larkim.MsgTypeFile || !strings.Contains(sent.Content, "file_test_report") {
+			t.Fatalf("Feishu did not deliver the uploaded file: %+v", sent)
+		}
+	default:
+		t.Fatal("Feishu did not receive the file message")
 	}
 }
 
@@ -144,7 +220,10 @@ func TestRawVChartCard_TriggerResultPreservesMentionsAndChart(t *testing.T) {
 	platform := &interactivePlatform{Platform: p}
 	p.self = platform
 
-	agent := &vchartTriggerAgent{card: strings.Replace(testVChartCardJSON, `"value": 12`, `"value": 9007199254740993`, 1)}
+	agent := &vchartTriggerAgent{
+		card:    strings.Replace(testVChartCardJSON, `"value": 12`, `"value": 9007199254740993`, 1),
+		prompts: make(chan string, 1),
+	}
 	engine := core.NewEngine("feishu-vchart-trigger", agent, []core.Platform{platform}, filepath.Join(t.TempDir(), "sessions.json"), core.LangEnglish)
 	defer func() {
 		if err := engine.Stop(); err != nil {
@@ -173,6 +252,14 @@ func TestRawVChartCard_TriggerResultPreservesMentionsAndChart(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("trigger did not send a Feishu chart")
 	}
+	select {
+	case prompt := <-agent.prompts:
+		if !strings.Contains(prompt, "chart_spec") || !strings.Contains(prompt, "Build a chart") {
+			t.Fatalf("prompt does not contain the channel instructions and trigger request: %q", prompt)
+		}
+	default:
+		t.Fatal("trigger sent a chart before receiving the agent prompt")
+	}
 	if request.MsgType != larkim.MsgTypeInteractive || request.Path != "/open-apis/im/v1/messages/om_source/reply" || !request.InThread {
 		t.Fatalf("unexpected chart reply: %+v", request)
 	}
@@ -199,27 +286,31 @@ func TestRawVChartCard_TriggerResultPreservesMentionsAndChart(t *testing.T) {
 
 type vchartTriggerAgent struct {
 	groupReplyAllCUJAgent
-	card string
+	card    string
+	prompts chan string
 }
 
 func (a *vchartTriggerAgent) StartSession(context.Context, string) (core.AgentSession, error) {
 	return &vchartTriggerSession{
 		groupReplyAllCUJSession: groupReplyAllCUJSession{id: "chart", events: make(chan core.Event, 1)},
 		card:                    a.card,
+		prompts:                 a.prompts,
 	}, nil
 }
 
 type vchartTriggerSession struct {
 	groupReplyAllCUJSession
-	card string
+	card    string
+	prompts chan<- string
 }
 
-func (s *vchartTriggerSession) Send(string, string, []core.ImageAttachment, []core.FileAttachment) error {
+func (s *vchartTriggerSession) Send(prompt string, _ string, _ []core.ImageAttachment, _ []core.FileAttachment) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return errors.New("chart test session is closed")
 	}
+	s.prompts <- prompt
 	s.events <- core.Event{Type: core.EventResult, Content: s.card, SessionID: s.id, Done: true}
 	return nil
 }

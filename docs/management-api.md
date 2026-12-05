@@ -410,6 +410,8 @@ For a multi-workspace project, workspace bindings determine the working director
 
 Updates project settings. Only provided fields are updated.
 
+To change channel session guidance, set `platform_session_prompts` to an object keyed by the project's platform types. A non-empty string appends instructions, `""` disables guidance, and `null` restores the built-in default. Omitted channels are unchanged. A successful save applies to new sessions. Read saved values from `platform_configs[].session_prompt` in the project GET response, where an omitted field means the default is active.
+
 **Request body:**
 
 ```json

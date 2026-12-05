@@ -715,6 +715,11 @@ func newPlatform(name, domain string, opts map[string]any) (core.Platform, error
 
 func (p *Platform) Name() string { return p.platformName }
 
+// SessionInstructions advertises native charts only when interactive cards are enabled.
+func (*interactivePlatform) SessionInstructions() string {
+	return `Feishu can display charts inline using a Card 2.0 reply. If this format fits the requested deliverable, return a complete card with schema "2.0" and a chart element with chart_spec in body.elements. The entire final reply must be the bare JSON object, without Markdown fences or surrounding text.`
+}
+
 func (p *Platform) ProgressStyle() string { return p.progressStyle }
 
 func (p *Platform) SupportsProgressCardPayload() bool { return true }

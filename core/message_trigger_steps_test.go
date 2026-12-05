@@ -215,6 +215,8 @@ func TestMessageTriggerStepsDiscardRecalledQueuedAgent(t *testing.T) {
 	env.session.events <- Event{Type: EventResult, Content: "busy done", Done: true}
 	env.sendOrdinary("next", "next turn")
 	env.awaitPrompt("next turn")
+	env.session.events <- Event{Type: EventResult, Content: "next done", Done: true}
+	waitForSessionIdle(t, env.engine.sessions.GetOrCreateActive("same-group-session"))
 	if env.sentContains("skipped shell") {
 		t.Fatalf("Shell ran for a recalled sequence: %q", env.plat.getSent())
 	}

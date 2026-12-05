@@ -18,6 +18,7 @@ import { formatTime, cn } from '@/lib/utils';
 import PlatformSetupQR from './PlatformSetupQR';
 import PlatformManualForm from './PlatformManualForm';
 import ProjectMessageTriggers from './ProjectMessageTriggers';
+import ProjectSessionPrompts from './ProjectSessionPrompts';
 import { platformMeta } from '@/lib/platformMeta';
 
 const PLATFORM_OPTIONS: { key: string; label: string; color: string; abbr: string; qr?: boolean }[] = [
@@ -840,6 +841,24 @@ export default function ProjectDetail() {
         <div className="max-w-lg">
           <Button loading={saving} onClick={handleSaveSettings}>{t('common.save')}</Button>
         </div>
+        {!!project.platform_configs?.length && (
+          <ProjectSessionPrompts
+            key={project.name}
+            projectName={project.name}
+            platforms={project.platform_configs}
+            onSaved={changes => setProject(current => {
+              if (current?.name !== project.name) return current;
+              return {
+                ...current,
+                platform_configs: current.platform_configs?.map(platform => (
+                  Object.prototype.hasOwnProperty.call(changes, platform.type)
+                    ? { ...platform, session_prompt: changes[platform.type] ?? undefined }
+                    : platform
+                )),
+              };
+            })}
+          />
+        )}
         <Card>
           <h3 className="text-sm font-semibold text-red-600 dark:text-red-400 mb-3">{t('projects.dangerZone', 'Danger Zone')}</h3>
           <div className="flex items-center justify-between">

@@ -20,19 +20,20 @@ import (
 // ProjectSettingsUpdate is passed to SetSaveProjectSettings to persist management API PATCH fields.
 // The implementation (typically in cmd/cc-connect) maps this to config.ProjectSettingsUpdate.
 type ProjectSettingsUpdate struct {
-	Language             *string
-	AdminFrom            *string
-	DisabledCommands     []string
-	WorkDir              *string
-	Mode                 *string
-	AgentType            *string
-	ShowContextIndicator *bool
-	ShowWorkdirIndicator *bool
-	ReplyFooter          *bool
-	InjectSender         *bool
-	PlatformAllowFrom    map[string]string
-	WorkspaceMode        *string
-	WorkspaceBaseDir     *string
+	Language               *string
+	AdminFrom              *string
+	DisabledCommands       []string
+	WorkDir                *string
+	Mode                   *string
+	AgentType              *string
+	ShowContextIndicator   *bool
+	ShowWorkdirIndicator   *bool
+	ReplyFooter            *bool
+	InjectSender           *bool
+	PlatformAllowFrom      map[string]string
+	PlatformSessionPrompts map[string]*string
+	WorkspaceMode          *string
+	WorkspaceBaseDir       *string
 }
 
 // ManagementServer provides an HTTP REST API for external management tools
@@ -797,19 +798,20 @@ func (m *ManagementServer) handleProjectDetail(w http.ResponseWriter, r *http.Re
 
 	if r.Method == http.MethodPatch {
 		var body struct {
-			Language             *string           `json:"language"`
-			AdminFrom            *string           `json:"admin_from"`
-			DisabledCommands     []string          `json:"disabled_commands"`
-			WorkDir              *string           `json:"work_dir"`
-			Mode                 *string           `json:"mode"`
-			AgentType            *string           `json:"agent_type"`
-			ShowContextIndicator *bool             `json:"show_context_indicator"`
-			ShowWorkdirIndicator *bool             `json:"show_workdir_indicator"`
-			ReplyFooter          *bool             `json:"reply_footer"`
-			InjectSender         *bool             `json:"inject_sender"`
-			PlatformAllowFrom    map[string]string `json:"platform_allow_from"`
-			WorkspaceMode        *string           `json:"workspace_mode"`
-			WorkspaceBaseDir     *string           `json:"workspace_base_dir"`
+			Language               *string                      `json:"language"`
+			AdminFrom              *string                      `json:"admin_from"`
+			DisabledCommands       []string                     `json:"disabled_commands"`
+			WorkDir                *string                      `json:"work_dir"`
+			Mode                   *string                      `json:"mode"`
+			AgentType              *string                      `json:"agent_type"`
+			ShowContextIndicator   *bool                        `json:"show_context_indicator"`
+			ShowWorkdirIndicator   *bool                        `json:"show_workdir_indicator"`
+			ReplyFooter            *bool                        `json:"reply_footer"`
+			InjectSender           *bool                        `json:"inject_sender"`
+			PlatformAllowFrom      map[string]string            `json:"platform_allow_from"`
+			PlatformSessionPrompts platformSessionPromptUpdates `json:"platform_session_prompts"`
+			WorkspaceMode          *string                      `json:"workspace_mode"`
+			WorkspaceBaseDir       *string                      `json:"workspace_base_dir"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			mgmtError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
@@ -817,6 +819,10 @@ func (m *ManagementServer) handleProjectDetail(w http.ResponseWriter, r *http.Re
 		}
 		if body.AdminFrom != nil && m.token == "" && !isLocalTriggerManagementRequest(r) {
 			mgmtError(w, http.StatusForbidden, "updating administrators requires a management token or local same-origin access")
+			return
+		}
+		if len(body.PlatformSessionPrompts) != 0 && m.token == "" && !isLocalTriggerManagementRequest(r) {
+			mgmtError(w, http.StatusForbidden, "updating platform session prompts requires a management token or local same-origin access")
 			return
 		}
 		if body.WorkDir != nil {
@@ -871,6 +877,46 @@ func (m *ManagementServer) handleProjectDetail(w http.ResponseWriter, r *http.Re
 			}
 		}
 
+		restartRequired := false
+		if body.AgentType != nil && *body.AgentType != e.agent.Name() {
+			registered := ListRegisteredAgents()
+			found := false
+			for _, a := range registered {
+				if a == *body.AgentType {
+					found = true
+					break
+				}
+			}
+			if !found {
+				mgmtError(w, http.StatusBadRequest, fmt.Sprintf("unknown agent type %q", *body.AgentType))
+				return
+			}
+			restartRequired = true
+		}
+		if body.WorkspaceMode != nil || body.WorkspaceBaseDir != nil {
+			restartRequired = true
+		}
+
+		patch := ProjectSettingsUpdate{
+			Language:               body.Language,
+			AdminFrom:              body.AdminFrom,
+			DisabledCommands:       body.DisabledCommands,
+			WorkDir:                body.WorkDir,
+			Mode:                   body.Mode,
+			AgentType:              body.AgentType,
+			ShowContextIndicator:   body.ShowContextIndicator,
+			ShowWorkdirIndicator:   body.ShowWorkdirIndicator,
+			ReplyFooter:            body.ReplyFooter,
+			InjectSender:           body.InjectSender,
+			PlatformAllowFrom:      body.PlatformAllowFrom,
+			PlatformSessionPrompts: body.PlatformSessionPrompts,
+			WorkspaceMode:          body.WorkspaceMode,
+			WorkspaceBaseDir:       body.WorkspaceBaseDir,
+		}
+		if len(patch.PlatformSessionPrompts) != 0 && !m.savePlatformSessionPromptSettings(w, name, e, patch) {
+			return
+		}
+
 		if body.Language != nil {
 			switch *body.Language {
 			case "en":
@@ -914,42 +960,7 @@ func (m *ManagementServer) handleProjectDetail(w http.ResponseWriter, r *http.Re
 			e.SetInjectSender(*body.InjectSender)
 		}
 
-		restartRequired := false
-		if body.AgentType != nil && *body.AgentType != e.agent.Name() {
-			registered := ListRegisteredAgents()
-			found := false
-			for _, a := range registered {
-				if a == *body.AgentType {
-					found = true
-					break
-				}
-			}
-			if !found {
-				mgmtError(w, http.StatusBadRequest, fmt.Sprintf("unknown agent type %q", *body.AgentType))
-				return
-			}
-			restartRequired = true
-		}
-		if body.WorkspaceMode != nil || body.WorkspaceBaseDir != nil {
-			restartRequired = true
-		}
-
-		if m.saveProjectSettings != nil {
-			patch := ProjectSettingsUpdate{
-				Language:             body.Language,
-				AdminFrom:            body.AdminFrom,
-				DisabledCommands:     body.DisabledCommands,
-				WorkDir:              body.WorkDir,
-				Mode:                 body.Mode,
-				AgentType:            body.AgentType,
-				ShowContextIndicator: body.ShowContextIndicator,
-				ShowWorkdirIndicator: body.ShowWorkdirIndicator,
-				ReplyFooter:          body.ReplyFooter,
-				InjectSender:         body.InjectSender,
-				PlatformAllowFrom:    body.PlatformAllowFrom,
-				WorkspaceMode:        body.WorkspaceMode,
-				WorkspaceBaseDir:     body.WorkspaceBaseDir,
-			}
+		if m.saveProjectSettings != nil && len(patch.PlatformSessionPrompts) == 0 {
 			if err := m.saveProjectSettings(name, patch); err != nil {
 				slog.Warn("management: failed to persist project settings", "project", name, "error", err)
 			}

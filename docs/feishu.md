@@ -145,6 +145,8 @@ app_secret = "QhkMpxxxxxxxxxxxxxxxxxxxx"
 
 ### Agent 返回 Card 2.0 / VChart
 
+启用交互卡片时，新会话的渠道提示会告诉 Agent 可以用 Card 2.0 在聊天中展示原生图表。用户仍可指定需要的是图表、图片或文件附件。
+
 启用交互卡片后，如果 agent 的整条回复是完整的飞书 Card 2.0 JSON，cc-connect 会将其作为原生卡片发送，不再包裹为 Markdown。卡片元素（包括 `chart` 的 `chart_spec`）由飞书负责解析和渲染。例如：
 
 ```json

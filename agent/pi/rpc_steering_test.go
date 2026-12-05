@@ -212,7 +212,7 @@ func (p *rpcSteeringPlatform) Reply(ctx context.Context, _ any, content string) 
 	return p.record(ctx, content)
 }
 func (p *rpcSteeringPlatform) Send(ctx context.Context, _ any, content string) error {
-	if strings.Contains(content, "processed: first task") {
+	if strings.HasPrefix(content, "processed:") && strings.HasSuffix(content, "first task") {
 		close(p.blocked)
 		select {
 		case <-p.release:

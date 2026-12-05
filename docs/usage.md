@@ -878,6 +878,14 @@ Switch: `/tts always` or `/tts voice_only`
 
 ---
 
+## Channel Guidance for New Sessions
+
+On the first request in a new chat session, CC-Connect tells the agent the current channel and how to deliver results to that chat. The agent chooses an available delivery tool. This also applies to the agent step of a message trigger that starts a new session.
+
+Set `session_prompt` under `[projects.platforms.options]` for any channel. Omit it for the built-in guidance, supply text to append instructions, or set it to `""` to disable this guidance for that channel. The same options are available under **Projects → Settings → Channel Session Prompt**. Saved changes affect new sessions. For manual TOML edits, run `/config reload`.
+
+If the same platform type appears more than once in a project, those entries use the built-in guidance. Put them in separate projects to customize them independently.
+
 ## Image, File, and Voice Send-Back
 
 When an agent generates a local image, PDF, report, bundle, or other file and needs to deliver it directly to the current chat, use attachment mode in `cc-connect send`. When the user explicitly asks for a voice message, the agent can also send synthesized speech through the same CLI.
@@ -886,9 +894,9 @@ When an agent generates a local image, PDF, report, bundle, or other file and ne
 - Feishu
 - Telegram
 
-### When to run setup first
+### Install detailed tool instructions
 
-If the current agent does not natively inject the system prompt, run this once in chat after upgrading:
+To install detailed instructions for an agent that uses a project memory file, run either of these in chat:
 
 ```text
 /bind setup

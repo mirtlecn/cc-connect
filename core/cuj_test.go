@@ -279,7 +279,8 @@ func TestCUJ_A11_PSMarkersTriggerGroupAgent(t *testing.T) {
 			}
 			s.sendMu.Lock()
 			defer s.sendMu.Unlock()
-			if got := s.sendCalls[0]; got != "first task" || (mode == "steer" && s.sendCalls[1] != "follow-up instruction") {
+			if got := s.sendCalls[0]; !strings.HasSuffix(got, "\n\n---\n\nfirst task") ||
+				(mode == "steer" && s.sendCalls[1] != "follow-up instruction") {
 				t.Fatalf("unexpected agent prompts: %q", s.sendCalls)
 			}
 		})
@@ -1537,6 +1538,51 @@ func TestCUJ_A2_MultiTurnAgentReceivesHistory(t *testing.T) {
 	prompts := sess.getSentPrompts()
 	if len(prompts) < 2 {
 		t.Fatalf("agent received %d prompts across 2 turns, want ≥2", len(prompts))
+	}
+}
+
+func TestCUJ_A13_ChannelPromptStartsNewConversations(t *testing.T) {
+	for _, channel := range []string{"feishu", "telegram"} {
+		t.Run(channel, func(t *testing.T) {
+			platform := &stubMediaPlatform{stubPlatformEngine: stubPlatformEngine{n: channel}}
+			agent := &cujAgent{}
+			engine := NewEngine("test", agent, []Platform{platform}, filepath.Join(t.TempDir(), "sessions.json"), LangEnglish)
+			t.Cleanup(func() { _ = engine.Stop() })
+			key := channel + ":alice"
+			send := func(content string) {
+				t.Helper()
+				engine.ReceiveMessage(platform, &Message{Platform: channel, SessionKey: key, UserID: "alice", MessageID: content, Content: content, ReplyCtx: "chat"})
+				waitForSessionIdle(t, engine.sessions.GetOrCreateActive(key))
+			}
+
+			send("Create an Excel file and send it back")
+			custom := "Use captions for shared artifacts."
+			engine.UpdatePlatformSessionPrompts(map[string]*string{channel: &custom})
+			send("What did you send?")
+			send("/history")
+			history := strings.Join(platform.getSent(), "\n")
+			if !strings.Contains(history, "Create an Excel file and send it back") || strings.Contains(history, "Verify delivery succeeded") {
+				t.Fatalf("chat history = %q, want the user request without the session prompt", history)
+			}
+			send("/new")
+			send("Create another Excel file")
+
+			agent.mu.Lock()
+			defer agent.mu.Unlock()
+			if len(agent.sessions) != 2 {
+				t.Fatalf("sessions = %d, want two conversations", len(agent.sessions))
+			}
+			first := agent.sessions[0].getSentPrompts()
+			if len(first) != 2 || !strings.Contains(first[0], "on "+channel+".") ||
+				!strings.Contains(first[0], "The bridge can deliver file attachments") ||
+				strings.Contains(first[0], custom) || first[1] != "What did you send?" {
+				t.Fatalf("unexpected prompts for the first conversation: %q", first)
+			}
+			second := agent.sessions[1].getSentPrompts()
+			if len(second) != 1 || !strings.Contains(second[0], "on "+channel+".") || !strings.Contains(second[0], custom) {
+				t.Fatalf("unexpected prompts after /new: %q", second)
+			}
+		})
 	}
 }
 

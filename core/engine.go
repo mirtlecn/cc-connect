@@ -356,19 +356,20 @@ type RateLimitCfg struct {
 
 // Engine routes messages between platforms and the agent for a single project.
 type Engine struct {
-	name                  string
-	agent                 Agent
-	platforms             []Platform
-	sessions              *SessionManager
-	ctx                   context.Context
-	cancel                context.CancelFunc
-	i18n                  *I18n
-	speech                SpeechCfg
-	tts                   *TTSCfg
-	display               DisplayCfg
-	injectSender          bool
-	attachmentSendEnabled bool
-	startedAt             time.Time
+	name                   string
+	agent                  Agent
+	platforms              []Platform
+	sessions               *SessionManager
+	ctx                    context.Context
+	cancel                 context.CancelFunc
+	i18n                   *I18n
+	speech                 SpeechCfg
+	tts                    *TTSCfg
+	display                DisplayCfg
+	injectSender           bool
+	attachmentSendEnabled  atomic.Bool
+	startedAt              time.Time
+	platformSessionPrompts platformSessionPromptConfig
 
 	providerSaveFunc        func(providerName string) error
 	providerAddSaveFunc     func(p ProviderConfig) error
@@ -565,6 +566,7 @@ type queuedMessage struct {
 	images            []ImageAttachment
 	files             []FileAttachment
 	fromVoice         bool
+	fromChannel       bool
 	silentEmpty       bool
 	userID            string
 	userName          string // sender's display name for sender injection
@@ -821,7 +823,6 @@ func NewEngine(name string, ag Agent, platforms []Platform, sessionStorePath str
 		ctx:                        ctx,
 		cancel:                     cancel,
 		i18n:                       NewI18n(lang),
-		attachmentSendEnabled:      true,
 		display:                    DisplayCfg{Mode: "full", ThinkingMessages: true, ThinkingMaxLen: defaultThinkingMaxLen, ToolMaxLen: defaultToolMaxLen, ToolMessages: true, CardMode: "legacy"},
 		commands:                   NewCommandRegistry(),
 		skills:                     NewSkillRegistry(),
@@ -848,6 +849,7 @@ func NewEngine(name string, ag Agent, platforms []Platform, sessionStorePath str
 		historyBootstrapMaxTokens:  4000,
 		autoCompressOverheadTokens: DefaultAutoCompressOverheadTokens,
 	}
+	e.attachmentSendEnabled.Store(true)
 	e.messageTriggers.shells = make(chan struct{}, 4)
 	e.messageTriggers.models = make(chan struct{}, 8)
 	e.messageTriggers.dedup = NewMessageDedup(2 * messageTriggerConfirmationTTL)
@@ -1125,7 +1127,7 @@ func (e *Engine) SetInjectSender(v bool) {
 
 // SetAttachmentSendEnabled controls whether side-channel image/file delivery is allowed.
 func (e *Engine) SetAttachmentSendEnabled(v bool) {
-	e.attachmentSendEnabled = v
+	e.attachmentSendEnabled.Store(v)
 }
 
 // SetObserveConfig enables terminal session observation.
@@ -3125,6 +3127,7 @@ func (e *Engine) handleMessage(p Platform, msg *Message) {
 			return
 		}
 	}
+	msg.fromChannel = true
 	e.handleMessageAfterDedup(p, msg)
 }
 
@@ -3796,6 +3799,7 @@ func (e *Engine) queueMessageForBusySession(p Platform, msg *Message, interactiv
 		images:            msg.Images,
 		files:             msg.Files,
 		fromVoice:         msg.FromVoice,
+		fromChannel:       msg.fromChannel,
 		silentEmpty:       msg.SilentEmpty,
 		userID:            msg.UserID,
 		userName:          msg.UserName,
@@ -3921,7 +3925,7 @@ func (e *Engine) drainOrphanedQueue(session *Session, sessions *SessionManager, 
 		msg := &Message{MessageID: first.messageID, Platform: first.msgPlatform,
 			SessionKey: first.msgSessionKey, ChannelKey: first.channelKey,
 			Content: first.content, Images: first.images, Files: first.files,
-			FromVoice: first.fromVoice, SilentEmpty: first.silentEmpty,
+			FromVoice: first.fromVoice, fromChannel: first.fromChannel, SilentEmpty: first.silentEmpty,
 			UserID: first.userID, UserName: first.userName, ReplyCtx: first.replyCtx,
 			UserMessageTimeMs: first.userMessageTimeMs,
 			triggerReplyCtx:   first.triggerReplyCtx, loadAgentContext: first.loadAgentContext}
@@ -4662,11 +4666,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	// EventPermissionRequest while blocked — the event loop must run in parallel.
 	sendDone := make(chan error, 1)
 	go func() {
-		if as == nil {
-			sendDone <- fmt.Errorf("agent session became nil")
-			return
-		}
-		err := as.Send(promptContent, msg.MessageID, msg.Images, msg.Files)
+		err := session.sendAgentTurn(as, promptContent, msg.MessageID, msg.Images, msg.Files, msg.fromChannel)
 		if err == nil && bootstrapHistory {
 			session.MarkHistoryBootstrapped(agent.Name())
 			sessions.Save()
@@ -5044,6 +5044,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 			agentSession, err = agent.StartSession(e.ctx, "")
 			startElapsed = time.Since(startAt)
 			if err == nil {
+				isResume = false
 				slog.Info("fresh session started after resume failure",
 					"session_key", sessionKey, "elapsed", startElapsed)
 			}
@@ -5100,6 +5101,9 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		replyCtx:         replyCtx,
 		agent:            agent,
 		eventsNeedResync: true,
+	}
+	if !isResume {
+		session.setPendingChannelPrompt(e.buildPlatformSessionPrompt(p, agent))
 	}
 	adoptPendingFromPlaceholder(e.interactiveStates[sessionKey], newState)
 	state = newState
@@ -7607,11 +7611,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 
 				nextSend := make(chan error, 1)
 				go func() {
-					if as == nil {
-						nextSend <- fmt.Errorf("agent session became nil")
-						return
-					}
-					nextSend <- as.Send(queuedPrompt, queued.messageID, queued.images, queued.files)
+					nextSend <- session.sendAgentTurn(as, queuedPrompt, queued.messageID, queued.images, queued.files, queued.fromChannel)
 				}()
 				pendingSend = nextSend
 
@@ -7984,11 +7984,7 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 
 		sendDone := make(chan error, 1)
 		go func() {
-			if as == nil {
-				sendDone <- fmt.Errorf("agent session became nil")
-				return
-			}
-			sendDone <- as.Send(prompt, queued.messageID, queued.images, queued.files)
+			sendDone <- session.sendAgentTurn(as, prompt, queued.messageID, queued.images, queued.files, queued.fromChannel)
 		}()
 
 		var stopTyping func()
@@ -13068,7 +13064,7 @@ func (e *Engine) SendToSessionWithOptions(sessionKey, message string, images []I
 	if message == "" && len(images) == 0 && len(files) == 0 {
 		return fmt.Errorf("message or attachment is required")
 	}
-	if (len(images) > 0 || len(files) > 0) && !e.attachmentSendEnabled {
+	if (len(images) > 0 || len(files) > 0) && !e.attachmentSendEnabled.Load() {
 		return ErrAttachmentSendDisabled
 	}
 
@@ -13146,7 +13142,7 @@ func (e *Engine) SendToSessionInWorkDir(sessionKey, message string, images []Ima
 	if message == "" && len(images) == 0 && len(files) == 0 {
 		return fmt.Errorf("message or attachment is required")
 	}
-	if (len(images) > 0 || len(files) > 0) && !e.attachmentSendEnabled {
+	if (len(images) > 0 || len(files) > 0) && !e.attachmentSendEnabled.Load() {
 		return ErrAttachmentSendDisabled
 	}
 
@@ -13413,7 +13409,7 @@ func (e *Engine) SendAudiosToSession(sessionKey string, audios []FileAttachment)
 	if err != nil {
 		return err
 	}
-	if !e.attachmentSendEnabled {
+	if !e.attachmentSendEnabled.Load() {
 		return ErrAttachmentSendDisabled
 	}
 
@@ -13457,7 +13453,7 @@ func (e *Engine) SendVideosToSession(sessionKey string, videos []FileAttachment)
 	if err != nil {
 		return err
 	}
-	if !e.attachmentSendEnabled {
+	if !e.attachmentSendEnabled.Load() {
 		return ErrAttachmentSendDisabled
 	}
 

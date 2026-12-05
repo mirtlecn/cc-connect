@@ -11,6 +11,7 @@ export interface ProjectSummary {
 export interface PlatformConfigInfo {
   type: string;
   allow_from?: string;
+  session_prompt?: string;
 }
 
 export interface ProjectDetail {
@@ -54,6 +55,7 @@ export interface ProjectSettingsUpdate {
   reply_footer?: boolean;
   inject_sender?: boolean;
   platform_allow_from?: Record<string, string>;
+  platform_session_prompts?: Record<string, string | null>;
   workspace_mode?: string;
   workspace_base_dir?: string;
 }

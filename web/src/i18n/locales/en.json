@@ -81,6 +81,20 @@
     "workspaceSuggestions": "Unbound directories in base_dir:",
     "workspaceBind": "Bind"
   },
+  "sessionPrompts": {
+    "title": "Channel prompts",
+    "hint": "Set the instructions the agent receives with the first request in a new session.",
+    "mode": "Prompt mode",
+    "default": "Use default",
+    "append": "Add to default",
+    "disabled": "Off",
+    "content": "Additional instructions",
+    "required": "Enter the instructions to add.",
+    "duplicate": "Multiple channels of this type in the project use the default prompt.",
+    "save": "Save channel prompts",
+    "saved": "Saved. Applies to new sessions.",
+    "error": "Could not save channel prompts. {{error}}"
+  },
   "messageTriggers": {
     "order": "Rules run from bottom to top. The first matching rule runs.",
     "empty": "No message triggers yet.",

@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"testing/synctest"
 )
@@ -51,7 +52,7 @@ func TestIssue2181_NewTaskWaitsForOldCloseAndRemainsControllable(t *testing.T) {
 		fresh.sendMu.Lock()
 		got := append([]string(nil), fresh.sendCalls...)
 		fresh.sendMu.Unlock()
-		if len(got) != 1 || got[0] != "latest task" {
+		if len(got) != 1 || !strings.HasSuffix(got[0], "\n\n---\n\nlatest task") {
 			t.Fatalf("latest agent received %v, want latest task", got)
 		}
 		if name := e.sessions.GetOrCreateActive(key).GetName(); name != "latest" {

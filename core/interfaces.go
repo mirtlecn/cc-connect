@@ -126,6 +126,12 @@ type FormattingInstructionProvider interface {
 	FormattingInstructions() string
 }
 
+// SessionInstructionProvider describes additional capabilities of a platform
+// instance for the first request in a new channel conversation.
+type SessionInstructionProvider interface {
+	SessionInstructions() string
+}
+
 // PlatformPromptInjector is an optional interface for agents that can receive
 // platform-specific prompt fragments (e.g., formatting instructions).
 // The engine calls this before StartSession when the platform provides formatting.

@@ -422,6 +422,7 @@ type Message struct {
 	Audio              *AudioAttachment     // voice message (if any)
 	Location           *LocationAttachment  // geographical location (if any)
 	ExtraContent       string               // platform-enriched content (e.g. location text, reply quote) prepended for the agent
+	fromChannel        bool                 // received through the platform handler, including chat-triggered Agent steps
 	OnAccepted         func()               // called once when the engine accepts this message for an agent turn
 	Trigger            *MessageTriggerEvent // native metadata for project message triggers
 	triggerReplyCtx    *messageTriggerReply // final reply context for a matched trigger

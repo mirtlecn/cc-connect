@@ -81,6 +81,20 @@
     "workspaceSuggestions": "base_dir 中未綁定的目錄：",
     "workspaceBind": "綁定"
   },
+  "sessionPrompts": {
+    "title": "管道提示詞",
+    "hint": "設定代理程式在新工作階段的第一則請求中收到的管道說明。",
+    "mode": "提示詞模式",
+    "default": "使用預設",
+    "append": "附加內容",
+    "disabled": "關閉",
+    "content": "附加的提示詞",
+    "required": "請輸入要附加的內容。",
+    "duplicate": "同一專案有多個此類管道，一律使用預設提示詞。",
+    "save": "儲存管道提示詞",
+    "saved": "已儲存，將套用至新工作階段。",
+    "error": "無法儲存管道提示詞。{{error}}"
+  },
   "messageTriggers": {
     "order": "規則依清單由下往上比對，只執行第一條符合的規則。",
     "empty": "目前沒有觸發規則。",
